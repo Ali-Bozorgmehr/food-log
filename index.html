@@ -280,6 +280,8 @@ textarea{min-height:76px}
 .preview .pl{font-size:14px}
 .amount-line{font-size:20px;font-weight:850;text-align:center;font-variant-numeric:tabular-nums;margin:0}
 .amount-pct{font-size:17px;font-weight:800;color:var(--orange2);text-align:center;margin:8px 0 0}
+.slider-labels{display:flex;justify-content:space-between;margin:2px 64px 0;color:var(--muted);font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
+.amount-hint{text-align:center;color:var(--muted);font-size:15px;font-weight:600;margin:14px 0 0}
 .choicegrid{gap:18px;margin:20px 0}
 .choicecard{min-height:190px;padding:26px;border-radius:20px}
 .choicecard .ct{font-size:24px;margin:12px 0 8px}
@@ -311,7 +313,7 @@ details summary{min-height:52px;display:flex;align-items:center;font-weight:800;
    All data stays in localStorage on this phone. No account, no server.
    You add what you ate; the scales show % of your daily targets. */
 var LS_KEY = "dietBuilderByAli.v1";
-var VERSION = "27 Dec 2026 · Food Log by Ali · Simple";
+var VERSION = "27 Dec 2026 · Food Log by Ali · 0–500 g";
 
 /* ---------- food database: macros per 100 g ----------
    Names say dry / cooked / raw where it matters. Cats are only for
@@ -1780,15 +1782,14 @@ function foodListHTML(){
   }
   return list.map(function(food){return foodRowHTML(food,recents);}).join("");
 }
-function amountMax(food,grams){
-  return Math.max(food.max||500,grams*2,100);
-}
+var AMOUNT_MAX=500;
+function amountSliderValue(grams){return clamp(grams,0,AMOUNT_MAX);}
 function amountHTML(){
   var a=ui.amount,food=a.food;
   var editing=!!a.entryId;
-  var presets=(food.serve||[[100,100],[150,150],[200,200]]).slice(0,3);
-  var max=amountMax(food,a.grams);
-  var step=(max<=150)?1:5;
+  var presets=(food.serve||[[100,100],[150,150],[200,200]])
+    .filter(function(s){return s[1]>0&&s[1]<=AMOUNT_MAX;}).slice(0,3);
+  var sliderVal=amountSliderValue(a.grams);
   var h='<div class="spread"><button class="btn small" data-action="amount-back">‹ '+
     (editing?"Cancel":"Back")+'</button></div>'+
     '<h2 class="amount-name">'+esc(food.name)+brandHTML(food.brand)+'</h2>'+
@@ -1797,16 +1798,19 @@ function amountHTML(){
       return '<button data-action="preset" data-grams="'+s[1]+'" class="'+
         (a.grams===s[1]?"on":"")+'">'+esc(s[0])+'</button>';}).join("")+'</div>'+
     '<div class="gramsrow"><input type="number" inputmode="numeric" id="amount-grams" '+
-    'min="0" step="'+step+'" value="'+a.grams+'" aria-label="Grams, tap to type">'+
+    'min="0" step="1" value="'+a.grams+'" aria-label="Grams, tap to type">'+
     '<span class="gunit">g</span></div>'+
     '<div class="slider-row">'+
-    '<button class="stepbtn" data-action="amount-step" data-delta="'+(-step)+'" aria-label="Less">−</button>'+
-    '<input type="range" class="portion-slider" id="amount-slider" min="0" max="'+max+'" step="'+step+'" '+
-    'value="'+a.grams+'" style="--fillpct:'+(max>0?a.grams/max:0)+'" '+
-    'aria-label="Amount of '+esc(foodDisplayName(food))+': slide to change grams">'+
-    '<button class="stepbtn" data-action="amount-step" data-delta="'+step+'" aria-label="More">+</button></div>'+
+    '<button class="stepbtn" data-action="amount-step" data-delta="-5" aria-label="5 grams less">−</button>'+
+    '<input type="range" class="portion-slider" id="amount-slider" min="0" max="'+AMOUNT_MAX+'" step="1" '+
+    'value="'+sliderVal+'" style="--fillpct:'+(sliderVal/AMOUNT_MAX)+'" '+
+    'aria-label="Amount of '+esc(foodDisplayName(food))+': slide to change grams, 0 to 500 grams">'+
+    '<button class="stepbtn" data-action="amount-step" data-delta="5" aria-label="5 grams more">+</button></div>'+
+    '<div class="slider-labels" aria-hidden="true"><span>0 g</span><span>500 g</span></div>'+
     '<div id="amount-preview">'+amountPreviewHTML()+'</div>'+
-    '<button class="btn primary big" data-action="amount-confirm" style="margin-top:22px">'+
+    '<p class="amount-hint" id="amount-hint"'+(a.grams>0?' hidden':'')+'>Choose more than 0 g first.</p>'+
+    '<button class="btn primary big" id="amount-confirm" data-action="amount-confirm" style="margin-top:22px"'+
+    (a.grams>0?'':' disabled')+'>'+
     (editing?"Save":"Add")+'</button>';
   return h;
 }
@@ -1820,17 +1824,21 @@ function amountPreviewHTML(){
 }
 function updateAmountUI(){
   var a=ui.amount;if(!a)return;
-  var max=amountMax(a.food,a.grams);
+  var sliderVal=amountSliderValue(a.grams);
   var slider=document.getElementById("amount-slider");
-  if(slider){slider.max=max;
-    if(+slider.value!==a.grams)slider.value=a.grams;
-    slider.style.setProperty("--fillpct",max>0?a.grams/max:0);}
+  if(slider){slider.min=0;slider.max=AMOUNT_MAX;slider.step=1;
+    if(+slider.value!==sliderVal)slider.value=sliderVal;
+    slider.style.setProperty("--fillpct",sliderVal/AMOUNT_MAX);}
   var gi=document.getElementById("amount-grams");
   if(gi&&document.activeElement!==gi)gi.value=a.grams;
   var pv=document.getElementById("amount-preview");
   if(pv)pv.innerHTML=amountPreviewHTML();
   document.querySelectorAll(".presets button").forEach(function(b){
     b.classList.toggle("on",+b.dataset.grams===a.grams);});
+  var confirm=document.getElementById("amount-confirm");
+  if(confirm)confirm.disabled=!(a.grams>0);
+  var hint=document.getElementById("amount-hint");
+  if(hint)hint.hidden=a.grams>0;
 }
 function quickAddHTML(){
   return '<div class="spread"><button class="btn small" data-action="amount-back">‹ Back</button></div>'+
@@ -2160,7 +2168,7 @@ function helpHTML(){
    '<section class="card"><h2>How Food Log works</h2>'+
    '<ol class="steps">'+
    '<li><b>Set up once — two options.</b> <b>🎯 I know my target:</b> enter your daily calories yourself (protein/carbs/fat optional — the app proposes a split you can change). Or <b>🧮 Calculate for me:</b> enter age, height, weight, activity, training and goal, and the app calculates your daily calories, protein, carbs and fat — showing every step. Switch any time in Profile with “Edit my target” / “Recalculate for me”; your log and foods stay.</li>'+
-   '<li><b>Add what you eat.</b> Tap the big “＋ Add food” button, search in English or Dutch — “lentils dry” and “linzen droog” both work (or use Recent / My foods), tap the food, then slide the orange line to your grams — or tap a serving like “1 egg 50 g”, or type the grams. Before you confirm, you see the kcal/protein/carbs/fat and what % of your day this food adds.</li>'+
+   '<li><b>Add what you eat.</b> Tap the big “＋ Add food” button, search in English or Dutch — “lentils dry” and “linzen droog” both work (or use Recent / My foods), tap the food, then slide the orange line to your grams (0–500 g, or type more) — or tap a serving like “1 egg 50 g”, or type the grams. Before you confirm, you see the kcal/protein/carbs/fat and what % of your day this food adds.</li>'+
    '<li><b>Read the scales.</b> The big card at the top shows your calories and % of target; below it, protein, carbs and fat. Protein turns green near 100%; calories and fat warn red over 100%.</li>'+
    '<li><b>Fix anything.</b> Tap an entry to change grams with the slider, duplicate or delete it. “Copy yesterday’s food” repeats all of yesterday’s foods in one tap. There are no separate meals — just one list for the day, in the order you added.</li>'+
    '<li><b>Your own foods.</b> “＋ Add my food” takes the package label values per 100 g, with an optional <b>brand</b> — Greek yogurt · AH is a different food from Greek yogurt · Jumbo, and searching “AH” or “ah yogurt” finds it. Foods can be in two categories — lentils are <b>P+C</b> (protein + carbs), eggs/cheese/nuts <b>P+F</b> — the badge just helps search; all macros always count. Restaurant food? Use “⚡ Quick add” and type the totals.</li>'+
@@ -2302,7 +2310,8 @@ document.addEventListener("input",function(ev){
   }
   if(el.id==="amount-grams"&&ui.amount){
     var g=parseFloat(el.value);
-    if(!isNaN(g)){ui.amount.grams=clamp(Math.round(g),0,3000);updateAmountUI();}
+    ui.amount.grams=isNaN(g)?0:clamp(Math.round(g),0,3000);
+    updateAmountUI();
     return;
   }
 });
@@ -2469,7 +2478,7 @@ document.addEventListener("click",function(ev){
       var last=null;
       recentFoods().forEach(function(r){if(r.food.id===food.id)last=r;});
       var startGrams=last?last.lastGrams:
-        (food.serve?food.serve[0][1]:100);
+        clamp(food.serve?food.serve[0][1]:100,0,AMOUNT_MAX);
       ui.amount={food:food,grams:startGrams,entryId:null};
       showModal(amountHTML());break;}
     case "amount-back":{
@@ -2478,11 +2487,10 @@ document.addEventListener("click",function(ev){
       else closeModal();
       break;}
     case "preset":{
-      if(ui.amount){ui.amount.grams=+el.dataset.grams;updateAmountUI();}break;}
+      if(ui.amount){ui.amount.grams=clamp(+el.dataset.grams,0,AMOUNT_MAX);updateAmountUI();}break;}
     case "amount-step":{
       if(ui.amount){
-        var max=amountMax(ui.amount.food,ui.amount.grams);
-        ui.amount.grams=clamp(ui.amount.grams+(+el.dataset.delta),0,max);
+        ui.amount.grams=clamp(ui.amount.grams+(+el.dataset.delta),0,3000);
         updateAmountUI();
       }break;}
     case "amount-confirm":{
