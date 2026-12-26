@@ -61,7 +61,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--orange);outline-
 .checkrow{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
 .checkrow label{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:8px 13px;
   border:1px solid var(--line);border-radius:999px;background:var(--panel2);font-weight:600;cursor:pointer}
-.checkrow input{width:20px;height:20px;accent-color:var(--orange);margin:0}
+.checkrow input{width:20px;height:20px;flex:none;accent-color:var(--orange);margin:0}
 .datenav{display:flex;align-items:center;gap:8px}
 .datenav .btn{min-width:48px;padding:10px 12px}
 .datenav .dlabel{font-weight:800;font-size:17px;min-width:118px;text-align:center}
@@ -103,6 +103,9 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--orange);outline-
 .foodrow .fmain{flex:1;min-width:0}
 .foodrow .fname{font-weight:700}
 .foodrow .fmac{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.brandtag{color:var(--orange2);font-weight:750;font-size:.92em;white-space:nowrap}
+.brandchips{margin:-4px 0 12px}
+.brandchips button{min-height:40px;padding:6px 13px;font-size:14px}
 .badge{display:inline-block;font-size:11px;font-weight:850;padding:1px 7px;border-radius:99px;
   background:#2a1c0d;color:var(--orange2);border:1px solid #6b4a12;vertical-align:2px}
 .presets{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0}
@@ -169,6 +172,20 @@ td.num,th.num{text-align:right}
   width:100%;max-width:620px;max-height:92vh;overflow:auto;
   padding-bottom:calc(20px + max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)))}
 @media(min-width:640px){.modalback{align-items:center;padding:14px}.modal{border-radius:18px}}
+.choicegrid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}
+@media(max-width:560px){.choicegrid{grid-template-columns:1fr}}
+.choicecard{text-align:left;min-height:158px;padding:18px;border-radius:16px;
+  border:2px solid var(--line);background:var(--panel2);color:var(--text);width:100%}
+.choicecard:hover,.choicecard:focus-visible{border-color:var(--orange);outline:none}
+.choicecard:active{transform:scale(.99)}
+.choicecard .cic{font-size:32px;line-height:1.1}
+.choicecard .ct{font-size:21px;font-weight:900;margin:8px 0 6px}
+.choicecard .cd{color:var(--muted);font-size:14.5px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.grid3 input{min-width:0}
+@media(max-width:480px){.grid3{gap:7px}.grid3 label.field>span{font-size:13px}}
+.targetkcal input{min-height:66px;font-size:30px;font-weight:900;text-align:center;
+  font-variant-numeric:tabular-nums}
 .wizdots{display:flex;gap:6px;margin:4px 0 14px}
 .wizdots i{flex:1;height:6px;border-radius:99px;background:#2a2a32}
 .wizdots i.on{background:var(--orange)}
@@ -186,7 +203,7 @@ svg.chart{width:100%;height:auto;display:block}
     <div class="handle">@ali.science.fitness</div>
   </header>
   <main id="app" aria-live="polite"></main>
-  <div class="footer">Food Log by Ali · @ali.science.fitness<br>Version 27 Dec 2026 · Food Log by Ali</div>
+  <div class="footer">Food Log by Ali · @ali.science.fitness<br>Version 27 Dec 2026 · Food Log by Ali · My target</div>
 </div>
 <nav class="bottomnav" id="bottomnav" aria-label="Main"></nav>
 <div id="overlay"></div>
@@ -196,7 +213,7 @@ svg.chart{width:100%;height:auto;display:block}
    All data stays in localStorage on this phone. No account, no server.
    You add what you ate; the scales show % of your daily targets. */
 var LS_KEY = "dietBuilderByAli.v1";
-var VERSION = "27 Dec 2026 · Food Log by Ali";
+var VERSION = "27 Dec 2026 · Food Log by Ali · My target";
 
 /* ---------- food database: macros per 100 g ----------
    Names say dry / cooked / raw where it matters. Cats are only for
@@ -361,7 +378,8 @@ var MEAL_IDS_BY_COUNT={3:["breakfast","lunch","dinner"],
 function emptyState(){return{profile:null,targets:null,targetHistory:[],days:{},customFoods:[],
   adjustment:{lastCheckDate:null,lastAppliedDate:null,proposal:null}};}
 var state=loadState();
-var ui={tab:"today",date:todayISO(),wizStep:1,wiz:null,modal:null,toastTimer:null,
+var ui={tab:"today",date:todayISO(),wizStep:1,wiz:null,wizMode:null,profileMode:null,
+  profileDraftVals:null,modal:null,toastTimer:null,
   picker:null,amount:null,editingCustomId:null,customReturnMeal:null};
 
 function loadState(){
@@ -375,6 +393,14 @@ function save(){try{localStorage.setItem(LS_KEY,JSON.stringify(state));}
 /* ---------- utils ---------- */
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
   return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
+function cleanBrand(v){return String(v==null?"":v)
+  .replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim().slice(0,60);}
+function brandHTML(brand){brand=cleanBrand(brand);
+  return brand?' <span class="brandtag">· '+esc(brand)+'</span>':"";}
+function displayName(name,brand){brand=cleanBrand(brand);
+  return String(name||"")+(brand?" · "+brand:"");}
+function foodDisplayName(food){return displayName(food&&food.name,food&&food.brand);}
+function entryDisplayName(e){return displayName(e&&e.name,e&&e.brand);}
 function r0(n){return Math.round(n);}
 function r1(n){return Math.round(n*10)/10;}
 function fmt(n){return r0(n).toLocaleString("en-GB");}
@@ -417,8 +443,9 @@ function macrosOfPer100(per100,grams){var x=grams/100;
 function macroText(m){return fmt(m.kcal)+' kcal · P '+fmt(m.p)+' · C '+fmt(m.c)+' · F '+fmt(m.f);}
 
 /* ---------- entries: the log IS what was eaten ----------
-   entry = {id, meal, name, grams, foodId?, per100:{k,p,c,f,fibre?} }
-   or quick entry {id, meal, name, grams, totals:{kcal,p,c,f}}        */
+   entry = {id, meal, name, brand?, grams, foodId?, per100:{k,p,c,f,fibre?} }
+   or quick entry {id, meal, name, brand?, grams, totals:{kcal,p,c,f}}
+   Brand is a snapshot: editing/deleting the food later never rewrites history. */
 function entryMacros(e){
   if(e.totals)return{kcal:+e.totals.kcal||0,p:+e.totals.p||0,c:+e.totals.c||0,
     f:+e.totals.f||0,fibre:+e.totals.fibre||0};
@@ -453,9 +480,11 @@ function dayHasLog(day){
   return !!(tr.done||tr.minutes||tr.notes||tr.steps||tr.sleep);
 }
 function makeEntry(meal,food,grams){
-  return{id:uid(),meal:meal,foodId:food.id||null,name:food.name,grams:grams,
+  var e={id:uid(),meal:meal,foodId:food.id||null,name:food.name,grams:grams,
     per100:{k:food.k,p:food.p,c:food.c,f:food.f,
       fibre:(food.fibre===""||food.fibre==null)?null:+food.fibre}};
+  var brand=cleanBrand(food.brand);if(brand)e.brand=brand;
+  return e;
 }
 
 /* ---------- migration from the meal-builder version ----------
@@ -474,6 +503,7 @@ function sanitizeCustomFoods(list){
       .filter(function(c){return["protein","carbs","fat","other"].indexOf(c)>=0;});
     if(!cats.length)cats=["other"];
     out.push({id:cf.id,name:String(cf.name||"My food").slice(0,80),
+      brand:cleanBrand(cf.brand),
       category:cats[0],categories:cats,
       k:num(cf.k,950),p:num(cf.p,100),c:num(cf.c,100),f:num(cf.f,100),
       fibre:(cf.fibre===""||cf.fibre==null)?"":num(cf.fibre,100),
@@ -486,7 +516,8 @@ function sanitizeCustomFoods(list){
 }
 function customFoodObj(cf){
   var cats=(cf.categories&&cf.categories.length)?cf.categories:[cf.category||"other"];
-  return{id:cf.id,name:cf.name,k:+cf.k||0,p:+cf.p||0,c:+cf.c||0,f:+cf.f||0,
+  return{id:cf.id,name:cf.name,brand:cleanBrand(cf.brand),
+    k:+cf.k||0,p:+cf.p||0,c:+cf.c||0,f:+cf.f||0,
     fibre:cf.fibre,tags:cf.tags||[],cats:cats,custom:true,note:cf.note||"",
     max:(cats.length===1&&cats[0]==="fat")?200:700,serve:null};
 }
@@ -505,7 +536,7 @@ function migrateDay(day,customById){
         (Array.isArray(v)?v:[v]).forEach(function(it){
           if(!it||!it.id||it.id==="none"||!(+it.grams>0))return;
           var food=null;
-          if(it.snapshot)food={id:it.id,name:it.snapshot.name,k:it.snapshot.k,
+          if(it.snapshot)food={id:it.id,name:it.snapshot.name,brand:it.snapshot.brand,k:it.snapshot.k,
             p:it.snapshot.p,c:it.snapshot.c,f:it.snapshot.f};
           else if(customById[it.id])food=customFoodObj(customById[it.id]);
           else food=FOOD_BY_ID[OLD_ID_MAP[it.id]||it.id]||FOOD_BY_ID[it.id];
@@ -518,8 +549,10 @@ function migrateDay(day,customById){
     });
     (day.extras||[]).forEach(function(x){
       if(!x)return;
-      day.entries.push({id:uid(),meal:"snack",name:String(x.name||"Extra"),
-        grams:+x.grams||0,totals:{kcal:+x.kcal||0,p:+x.p||0,c:+x.c||0,f:+x.f||0}});
+      var extra={id:uid(),meal:"snack",name:String(x.name||"Extra"),
+        grams:+x.grams||0,totals:{kcal:+x.kcal||0,p:+x.p||0,c:+x.c||0,f:+x.f||0}};
+      var xbrand=cleanBrand(x.brand);if(xbrand)extra.brand=xbrand;
+      day.entries.push(extra);
     });
   }
   delete day.selections;delete day.eaten;delete day.extras;
@@ -548,6 +581,7 @@ function sanitizeDay(day){
     var out={id:/^[A-Za-z0-9-]{1,64}$/.test(String(e.id||""))?String(e.id):uid(),
       meal:e.meal,name:String(e.name).slice(0,120),grams:num(e.grams,5000)};
     if(e.foodId&&/^[A-Za-z0-9-]{1,80}$/.test(String(e.foodId)))out.foodId=String(e.foodId);
+    var ebrand=cleanBrand(e.brand);if(ebrand)out.brand=ebrand;
     if(e.totals&&typeof e.totals==="object"){
       out.totals={kcal:num(e.totals.kcal,20000),p:num(e.totals.p,2000),
         c:num(e.totals.c,2000),f:num(e.totals.f,2000),fibre:num(e.totals.fibre,500)};
@@ -564,9 +598,11 @@ function sanitizeTargets(t){
   if(!t||typeof t!=="object")return null;
   function num(v,max){var n=+v;return isNaN(n)?0:clamp(n,0,max);}
   var out={};
-  ["kcal","protein","carbs","fat","fibre","water","tdee","floor","bmr","adjustment",
-   "base","stepsAdj","trainAdj","factor","bmi","weeks"].forEach(function(k){
+  ["kcal","protein","carbs","fat","fibre","water","tdee","floor","bmr",
+   "base","trainAdj","factor","bmi","weeks"].forEach(function(k){
     if(t[k]!=null)out[k]=num(t[k],20000);});
+  ["adjustment","stepsAdj"].forEach(function(k){
+    if(t[k]!=null&&!isNaN(+t[k]))out[k]=clamp(+t[k],-20000,20000);});
   var er=+t.expectedRate;
   out.expectedRate=isNaN(er)?0:clamp(er,-5,5);
   out.kcal=out.kcal||0;out.protein=out.protein||0;out.carbs=out.carbs||0;
@@ -575,9 +611,12 @@ function sanitizeTargets(t){
   out.adjWhy=String(t.adjWhy||"").slice(0,300);
   out.proteinWhy=String(t.proteinWhy||"").slice(0,300);
   out.fatWhy=String(t.fatWhy||"").slice(0,300);
+  out.carbsWhy=String(t.carbsWhy||"").slice(0,300);
   out.goal=["lose","recomposition","maintain","gain"].indexOf(t.goal)>=0?t.goal:"maintain";
   out.warnings=Array.isArray(t.warnings)?
     t.warnings.map(function(w){return String(w).slice(0,300);}):[];
+  out.mode=(t.mode==="manual"||t.manual)?"manual":"calculated";
+  out.manual=out.mode==="manual";
   return out;
 }
 function sanitizeProfile(pr){
@@ -585,7 +624,13 @@ function sanitizeProfile(pr){
   function numOrEmpty(v,max){return (v===""||v==null||isNaN(+v))?"":String(clamp(+v,0,max));}
   function pick(v,list,def){return list.indexOf(v)>=0?v:def;}
   var d=(pr.diet&&typeof pr.diet==="object")?pr.diet:{};
+  var man=(pr.manual&&typeof pr.manual==="object")?pr.manual:{};
   return{name:String(pr.name||"").slice(0,80),
+    targetMode:pr.targetMode==="manual"?"manual":"calculated",
+    autoAdjust:pr.autoAdjust!==false,
+    manual:{kcal:numOrEmpty(man.kcal,20000),protein:numOrEmpty(man.protein,2000),
+      carbs:numOrEmpty(man.carbs,2000),fat:numOrEmpty(man.fat,2000),
+      fibre:numOrEmpty(man.fibre,500),water:numOrEmpty(man.water,20000)},
     sex:pick(pr.sex,["female","male"],"female"),
     age:numOrEmpty(pr.age,120),height:numOrEmpty(pr.height,250),
     weight:numOrEmpty(pr.weight,500),bodyfat:numOrEmpty(pr.bodyfat,80),
@@ -653,8 +698,17 @@ function applyTargetsToFuture(){
     if(iso>=today)state.days[iso].target=JSON.parse(JSON.stringify(state.targets));
   });
 }
+function applyMealIdsToFuture(meals){
+  var today=todayISO();
+  Object.keys(state.days).forEach(function(iso){
+    if(iso>=today)state.days[iso].mealIds=
+      (MEAL_IDS_BY_COUNT[meals]||MEAL_IDS_BY_COUNT[4]).slice();
+  });
+}
 /* ---------- profile + calculation (unchanged) ---------- */
-function defaultProfile(){return{name:"",sex:"male",age:"",height:"",weight:"",bodyfat:"",
+function defaultProfile(){return{name:"",targetMode:"calculated",autoAdjust:true,
+  manual:{kcal:"",protein:"",carbs:"",fat:"",fibre:"",water:""},
+  sex:"male",age:"",height:"",weight:"",bodyfat:"",
   job:"desk",steps:7000,trainDays:3,trainType:"strength",trainMinutes:60,intensity:"moderate",
   goal:"recomposition",targetWeight:"",speed:"moderate",meals:4,
   diet:{vegetarian:false,vegan:false,noPork:false,noDairy:false,noGluten:false},avoid:""};}
@@ -721,7 +775,7 @@ function calculate(pr){
     if((diff<0&&rate<0)||(diff>0&&rate>0))weeks=Math.ceil(Math.abs(diff/rate));
     else if(Math.abs(diff)<0.5)weeks=0;
   }
-  return{bmr:r0(bmr),base:base,stepsAdj:stepsAdj,trainAdj:trainAdj,factor:Math.round(factor*100)/100,
+  return{mode:"calculated",manual:false,bmr:r0(bmr),base:base,stepsAdj:stepsAdj,trainAdj:trainAdj,factor:Math.round(factor*100)/100,
     tdee:r0(tdee),adjustment:r0(kcal-tdee),adjWhy:adjWhy,kcal:kcal,protein:protein,proteinWhy:proteinWhy,
     fat:fat,fatWhy:fatWhy,carbs:carbs,fibre:fibre,water:water,bmi:r1(bmi),floor:floor,
     expectedRate:Math.round(rate*100)/100,weeks:weeks,warnings:warnings,goal:pr.goal};
@@ -755,6 +809,135 @@ function calcStepsHTML(pr,t){
 }
 
 
+
+/* ---------- your own (manual) target ----------
+   The user enters daily calories; protein/carbs/fat are optional.
+   Blank macros get a proposed split (shown before saving, editable):
+   protein about 2 g/kg body weight (capped at 40% of calories) or
+   about 30% of calories without a weight; fat about 25% of calories;
+   carbs = the remaining calories. The entered kcal stays the calorie
+   scale target even if the macros add up differently. */
+function expectedRateForGoal(goal){
+  return goal==="lose"?-0.5:goal==="recomposition"?-0.25:goal==="gain"?0.25:0;
+}
+function goalLabel(goal){
+  return{lose:"Lose fat",recomposition:"Recomposition — lose fat, keep muscle",
+    maintain:"Maintain weight",gain:"Gain muscle"}[goal]||"Maintain weight";
+}
+function proposeMacros(kcal,weight){
+  var w=+weight||0;
+  var capped=w>0&&2*w>0.40*kcal/4;
+  var protein=w>0?Math.min(r0(2*w),r0(0.40*kcal/4)):r0(0.30*kcal/4);
+  var fat=r0(0.25*kcal/9);
+  var carbs=Math.max(0,r0((kcal-protein*4-fat*9)/4));
+  return{protein:protein,carbs:carbs,fat:fat,
+    proteinWhy:w>0?("about 2 g × your weight "+w+" kg"+
+      (capped?", capped at 40% of calories":"")):
+      "about 30% of calories (no weight entered)",
+    fatWhy:"about 25% of calories"};
+}
+function isBlankVal(v){return v===""||v==null;}
+function resolveManualTargets(vals,pr){
+  var kcal=r0(+vals.kcal||0);
+  var prop=proposeMacros(kcal,pr.weight);
+  var protein=isBlankVal(vals.protein)?prop.protein:r0(+vals.protein);
+  var fat=isBlankVal(vals.fat)?prop.fat:r0(+vals.fat);
+  var carbs=isBlankVal(vals.carbs)?
+    Math.max(0,r0((kcal-protein*4-fat*9)/4)):r0(+vals.carbs);
+  var fibre=isBlankVal(vals.fibre)?r0(14*kcal/1000):r0(+vals.fibre);
+  var water=isBlankVal(vals.waterL)?
+    (+pr.weight>0?Math.round(35*+pr.weight/50)*50:2000):r0(+vals.waterL*1000);
+  var macroKcal=protein*4+carbs*4+fat*9;
+  var expected=expectedRateForGoal(pr.goal);
+  /* Implied maintenance, only so the 14-day check can compare the real
+     trend with the goal and adjust from this manual baseline. */
+  var tdee=r0(kcal-expected*1100);
+  var warnings=[];
+  if(kcal>0&&kcal<1500)warnings.push("This target is under 1,500 kcal/day. "+
+    "That is very low for most adults — please talk to a doctor or dietitian.");
+  if(kcal>0&&Math.abs(macroKcal-kcal)>Math.max(100,kcal*0.10))
+    warnings.push("Protein + carbs + fat add up to "+fmt(macroKcal)+
+      " kcal, not "+fmt(kcal)+" kcal. You can still save: the calorie "+
+      "scale uses your "+fmt(kcal)+" kcal, the macro scales use the grams.");
+  var weeks=null,w=+pr.weight||0,tw=+pr.targetWeight||0;
+  if(w>0&&tw>0&&Math.abs(expected)>0.02){
+    var diff=tw-w;
+    if((diff<0&&expected<0)||(diff>0&&expected>0))
+      weeks=Math.ceil(Math.abs(diff/expected));
+    else if(Math.abs(diff)<0.5)weeks=0;
+  }
+  return{mode:"manual",manual:true,kcal:kcal,protein:protein,carbs:carbs,
+    fat:fat,fibre:fibre,water:water,tdee:tdee,floor:Math.min(kcal,1500),
+    adjustment:kcal-tdee,adjWhy:"your own target, entered by you",
+    proteinWhy:isBlankVal(vals.protein)?"proposed: "+prop.proteinWhy:"entered by you",
+    fatWhy:isBlankVal(vals.fat)?"proposed: "+prop.fatWhy:"entered by you",
+    carbsWhy:isBlankVal(vals.carbs)?"the remaining calories":"entered by you",
+    macroKcal:macroKcal,expectedRate:expected,weeks:weeks,
+    warnings:warnings,goal:pr.goal};
+}
+function validateManual(vals,pr){
+  var errs=[];
+  if(!( +vals.kcal>=800&&+vals.kcal<=8000))
+    errs.push("Enter your daily calories: 800–8,000 kcal.");
+  [["Protein",vals.protein,1000],["Carbs",vals.carbs,1000],
+   ["Fat",vals.fat,500],["Fibre",vals.fibre,200]].forEach(function(x){
+    if(!isBlankVal(x[1])&&!(+x[1]>=0&&+x[1]<=x[2]))
+      errs.push(x[0]+" should be 0–"+x[2]+" g, or leave it blank.");
+  });
+  if(!isBlankVal(vals.waterL)&&!(+vals.waterL>=0&&+vals.waterL<=10))
+    errs.push("Water should be 0–10 litres, or leave it blank.");
+  if(!isBlankVal(pr.weight)&&!(+pr.weight>=35&&+pr.weight<=300))
+    errs.push("Weight should be 35–300 kg, or leave it blank.");
+  if(!isBlankVal(pr.targetWeight)&&!(+pr.targetWeight>=35&&+pr.targetWeight<=300))
+    errs.push("Target weight should be 35–300 kg, or leave it blank.");
+  return errs;
+}
+function manualStepsHTML(pr,t){
+  var macroKcal=t.protein*4+t.carbs*4+t.fat*9;
+  var rateTxt=t.expectedRate===0?"weight should stay about the same":
+    "about "+(t.expectedRate<0?"−":"+")+Math.abs(t.expectedRate).toFixed(2)+" kg per week";
+  var html='<ol class="steps">';
+  html+='<li><b>Your own target.</b> <b>'+fmt(t.kcal)+' kcal/day</b> — entered by you, '+
+    'not calculated from age, height or activity.</li>';
+  html+='<li><b>Protein</b> <b>'+t.protein+' g</b> ('+esc(t.proteinWhy||"entered by you")+
+    ') = '+fmt(t.protein*4)+' kcal.</li>';
+  html+='<li><b>Fat</b> <b>'+t.fat+' g</b> ('+esc(t.fatWhy||"entered by you")+
+    ') = '+fmt(t.fat*9)+' kcal.</li>';
+  html+='<li><b>Carbs</b> <b>'+t.carbs+' g</b> ('+esc(t.carbsWhy||"entered by you")+
+    ') = '+fmt(t.carbs*4)+' kcal.</li>';
+  html+='<li><b>Check:</b> protein + carbs + fat = '+fmt(macroKcal)+
+    ' kcal, your calorie target is '+fmt(t.kcal)+' kcal.</li>';
+  html+='<li><b>Fibre</b> about '+t.fibre+' g/day. <b>Water</b> about '+
+    (t.water/1000).toFixed(1)+' litres/day.</li>';
+  html+='<li><b>Goal:</b> '+esc(goalLabel(pr.goal))+' — expected change '+rateTxt+
+    (t.weeks!=null&&t.weeks>0?'; about '+t.weeks+' weeks to '+pr.targetWeight+' kg':'')+'. '+
+    (pr.autoAdjust===false?
+      'Auto-adjust is <b>off</b>, so this target only changes when you edit it.':
+      'Every 14 days the app may propose ±150 kcal from this target, based on your '+
+      'real weight trend — you tap Apply or Keep, and you can turn auto-adjust off in Profile.')+
+    '</li></ol>';
+  (t.warnings||[]).forEach(function(w){html+='<div class="notice">⚠️ '+esc(w)+'</div>';});
+  html+='<p class="small muted">General guidance, not medical advice. If you are pregnant, '+
+    'have an eating-disorder history, diabetes, or use medication that affects weight, '+
+    'talk to a professional first.</p>';
+  return html;
+}
+function targetExplanationHTML(pr,t){
+  if(t.mode==="manual"||pr.targetMode==="manual")return manualStepsHTML(pr,t);
+  if(!pr.age||!pr.height||!pr.weight)
+    return '<p class="small muted">Daily target: <b>'+fmt(t.kcal)+' kcal</b> · Protein '+
+      t.protein+' g · Carbs '+t.carbs+' g · Fat '+t.fat+' g. Use “Edit my target” or '+
+      '“Recalculate for me” to change it.</p>';
+  return calcStepsHTML(pr,t);
+}
+function syncManualFromTargets(){
+  if(state.profile&&state.profile.targetMode==="manual"&&state.targets){
+    var t=state.targets;
+    state.profile.manual={kcal:t.kcal,protein:t.protein,carbs:t.carbs,
+      fat:t.fat,fibre:t.fibre,water:t.water};
+  }
+}
+
 function selHTML(id,label,value,opts){
   var h='<label class="field"><span>'+label+'</span><select id="'+id+'">';
   opts.forEach(function(o){h+='<option value="'+o[0]+'"'+(String(value)===String(o[0])?" selected":"")+'>'+o[1]+'</option>';});
@@ -763,6 +946,28 @@ function selHTML(id,label,value,opts){
 function numHTML(id,label,value,ph,step){
   return '<label class="field"><span>'+label+'</span><input type="number" inputmode="decimal" id="'+id+
     '" value="'+esc(value)+'" placeholder="'+esc(ph||"")+'" step="'+(step||"any")+'"></label>';
+}
+function dietCheckrowHTML(pr,prefix){
+  var d=pr.diet||{};
+  var everything=!d.vegetarian&&!d.vegan&&!d.noPork&&!d.noDairy&&!d.noGluten;
+  var h='<label class="field"><span>Food style</span></label>'+
+    '<div class="checkrow" id="'+prefix+'diet">';
+  [["everything","Everything",everything],["vegetarian","Vegetarian",d.vegetarian],
+   ["vegan","Vegan",d.vegan],["noPork","No pork",d.noPork],
+   ["noDairy","No dairy",d.noDairy],["noGluten","No gluten",d.noGluten]
+  ].forEach(function(o){
+    h+='<label><input type="checkbox" data-diet="'+o[0]+'"'+(o[2]?" checked":"")+'> '+o[1]+'</label>';
+  });
+  return h+'</div>';
+}
+function readDietForm(pr,prefix){
+  var box=document.getElementById(prefix+"diet");
+  if(!box)return;
+  var checks={};
+  box.querySelectorAll("input[data-diet]").forEach(function(c){checks[c.dataset.diet]=c.checked;});
+  if(checks.everything)pr.diet={vegetarian:false,vegan:false,noPork:false,noDairy:false,noGluten:false};
+  else pr.diet={vegetarian:!!checks.vegetarian,vegan:!!checks.vegan,noPork:!!checks.noPork,
+    noDairy:!!checks.noDairy,noGluten:!!checks.noGluten};
 }
 function profileFormHTML(pr,prefix,part){
   var h="";
@@ -802,16 +1007,7 @@ function profileFormHTML(pr,prefix,part){
     h+='</div>';
     h+=selHTML(prefix+"meals","Meals per day",pr.meals,
       [[3,"3 — breakfast, lunch, dinner"],[4,"4 — + snack"],[5,"5 — + snack and evening snack"]]);
-    h+='<label class="field"><span>Food style</span></label><div class="checkrow" id="'+prefix+'diet">';
-    var d=pr.diet||{};
-    var everything=!d.vegetarian&&!d.vegan&&!d.noPork&&!d.noDairy&&!d.noGluten;
-    [["everything","Everything",everything],["vegetarian","Vegetarian",d.vegetarian],
-     ["vegan","Vegan",d.vegan],["noPork","No pork",d.noPork],
-     ["noDairy","No dairy",d.noDairy],["noGluten","No gluten",d.noGluten]
-    ].forEach(function(o){
-      h+='<label><input type="checkbox" data-diet="'+o[0]+'"'+(o[2]?" checked":"")+'> '+o[1]+'</label>';
-    });
-    h+='</div>';
+    h+=dietCheckrowHTML(pr,prefix);
     h+='<label class="field"><span>Foods to avoid <span class="hint">(optional, separate with commas)</span></span>'+
        '<input type="text" id="'+prefix+'avoid" value="'+esc(pr.avoid)+'" placeholder="e.g. tuna, nuts, honey"></label>';
   }
@@ -830,14 +1026,7 @@ function readProfileForm(pr,prefix,part){
   if(part==="goal"||part==="all"){
     pr.goal=v("goal");pr.targetWeight=v("targetWeight");pr.speed=v("speed");
     pr.meals=+v("meals");pr.avoid=v("avoid");
-    var box=document.getElementById(prefix+"diet");
-    if(box){
-      var checks={};
-      box.querySelectorAll("input[data-diet]").forEach(function(c){checks[c.dataset.diet]=c.checked;});
-      if(checks.everything)pr.diet={vegetarian:false,vegan:false,noPork:false,noDairy:false,noGluten:false};
-      else pr.diet={vegetarian:!!checks.vegetarian,vegan:!!checks.vegan,noPork:!!checks.noPork,
-        noDairy:!!checks.noDairy,noGluten:!!checks.noGluten};
-    }
+    readDietForm(pr,prefix);
   }
   return pr;
 }
@@ -854,11 +1043,33 @@ function validateProfile(pr){
 function saveProfileAndTargets(pr,reason){
   var t=calculate(pr);
   var isNew=!state.profile;
+  pr.targetMode="calculated";
+  if(pr.autoAdjust==null)pr.autoAdjust=true;
   state.profile=JSON.parse(JSON.stringify(pr));
   state.targets=t;
   state.targetHistory.push({date:todayISO(),kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
     reason:reason||(isNew?"First plan":"Recalculated from profile")});
   applyTargetsToFuture();
+  applyMealIdsToFuture(pr.meals);
+  save();
+  return t;
+}
+function saveManualTarget(pr,vals,reason){
+  var t=resolveManualTargets(vals,pr);
+  var isNew=!state.profile;
+  pr.targetMode="manual";
+  if(pr.autoAdjust==null)pr.autoAdjust=true;
+  pr.manual={kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
+    fibre:t.fibre,water:t.water};
+  state.profile=JSON.parse(JSON.stringify(pr));
+  state.targets=t;
+  state.targetHistory.push({date:todayISO(),kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
+    reason:reason||(isNew?"My own target":"Edited my own target")});
+  /* new target from today on; past days keep the target that applied then */
+  applyTargetsToFuture();
+  applyMealIdsToFuture(pr.meals);
+  var day=getDay(todayISO(),true);
+  if(day&&!day.weight&&pr.weight)day.weight=String(pr.weight);
   save();
   return t;
 }
@@ -875,7 +1086,7 @@ function foodAllowed(food,pr){
   if(d.noGluten&&has("gluten"))return false;
   var avoid=(pr.avoid||"").toLowerCase().split(",").map(function(s){return s.trim();}).filter(Boolean);
   for(var i=0;i<avoid.length;i++){
-    if(food.name.toLowerCase().indexOf(avoid[i])>=0)return false;
+    if(displayName(food.name,food.brand).toLowerCase().indexOf(avoid[i])>=0)return false;
     if(tags.join(" ").indexOf(avoid[i])>=0)return false;
   }
   return true;
@@ -897,11 +1108,13 @@ function recentFoods(){
     var day=state.days[iso];
     (day.entries||[]).slice().reverse().forEach(function(e){
       if(e.totals||!e.per100)return;
-      var key=(e.foodId||e.name);
+      var key=(e.foodId||(e.name+"|"+cleanBrand(e.brand)));
       if(seen[key])return;seen[key]=true;
       var base=e.foodId?FOOD_BY_ID[e.foodId]:null;
       var cf=(state.customFoods||[]).filter(function(x){return x.id===e.foodId;})[0];
-      var food=cf?customFoodObj(cf):(base||{id:e.foodId||("recent-"+e.name),name:e.name,
+      var food=cf?customFoodObj(cf):(base||{id:e.foodId||
+        ("recent-"+encodeURIComponent(e.name+"|"+cleanBrand(e.brand))),
+        name:e.name,brand:cleanBrand(e.brand),custom:!!e.brand,
         k:e.per100.k,p:e.per100.p,c:e.per100.c,f:e.per100.f,fibre:e.per100.fibre,
         tags:[],cats:["other"],max:700,serve:null});
       out.push({food:food,lastGrams:e.grams,lastDate:iso});
@@ -919,7 +1132,7 @@ function normWords(s){
     .replace(/[^a-z0-9]+/g," ").trim().split(/\s+/).filter(Boolean);
 }
 function foodWords(food){
-  return{name:normWords(food.name),
+  return{name:normWords(displayName(food.name,food.brand)),
     alias:normWords((FOOD_ALIASES[food.id]||"")+" "+(food.note||""))};
 }
 function tokenScore(token,words){
@@ -1007,6 +1220,39 @@ function suggestFoods(query){
     .slice(0,5).map(function(x){return x.food;});
 }
 
+/* Brands the user already used (custom foods + log history), for
+   quick-tap chips and autocomplete. Example brands only fill the gaps. */
+function knownBrands(){
+  var seen={},out=[];
+  function add(b){b=cleanBrand(b);if(!b)return;
+    var k=b.toLowerCase();if(seen[k])return;seen[k]=true;out.push(b);}
+  (state.customFoods||[]).forEach(function(cf){add(cf.brand);});
+  Object.keys(state.days||{}).sort().reverse().forEach(function(iso){
+    ((state.days[iso]||{}).entries||[]).slice().reverse()
+      .forEach(function(e){add(e.brand);});
+  });
+  ["AH","Jumbo","Lidl","Arla","Optimel"].forEach(add);
+  return out.slice(0,10);
+}
+function brandFieldHTML(id,value){
+  value=cleanBrand(value);
+  var brands=knownBrands();
+  return '<label class="field"><span>Brand <span class="hint">(optional — e.g. AH, Jumbo, Lidl)</span></span>'+
+    '<input type="text" id="'+id+'" value="'+esc(value)+'" maxlength="60" '+
+    'placeholder="e.g. AH" autocomplete="off" list="'+id+'-list"></label>'+
+    '<datalist id="'+id+'-list">'+brands.map(function(b){
+      return '<option value="'+esc(b)+'"></option>';}).join("")+'</datalist>'+
+    '<div class="chips brandchips" aria-label="Tap a brand">'+brands.map(function(b){
+      return '<button data-action="brand-chip" data-target="'+id+'" data-brand="'+esc(b)+
+        '" class="'+(b.toLowerCase()===value.toLowerCase()?"on":"")+'">'+esc(b)+'</button>';
+    }).join("")+'</div>';
+}
+function syncBrandChips(id,value){
+  value=cleanBrand(value).toLowerCase();
+  document.querySelectorAll('[data-action="brand-chip"][data-target="'+id+'"]')
+    .forEach(function(b){b.classList.toggle("on",b.dataset.brand.toLowerCase()===value);});
+}
+
 /* ---------- custom foods (values per 100 g) ---------- */
 function validateCustomFood(v){
   var errors=[];
@@ -1041,9 +1287,10 @@ function saveCustomFood(v,editingId){
   if(v.containsDairy)tags.push("dairy");
   if(v.containsGluten)tags.push("gluten");
   var food=editingId?state.customFoods.filter(function(x){return x.id===editingId;})[0]:null;
-  if(!food){food={id:"custom-"+Date.now()+"-"+Math.floor(Math.random()*100000)};
+  if(!food){food={id:"custom-"+Date.now()+"-"+Math.floor(Math.random()*1000000000)};
     state.customFoods.push(food);}
   food.name=v.name.trim();
+  food.brand=cleanBrand(v.brand);
   food.categories=(v.categories&&v.categories.length)?v.categories:["other"];
   food.category=food.categories[0];
   food.k=+v.k;food.p=+v.p;food.c=+v.c;food.f=+v.f;
@@ -1059,16 +1306,18 @@ function deleteCustomFood(foodId){
   save();
 }
 function customFoodFormHTML(cf){
-  cf=cf||{name:"",categories:["protein"],k:"",p:"",c:"",f:"",fibre:"",note:"",
+  cf=cf||{name:"",brand:"",categories:["protein"],k:"",p:"",c:"",f:"",fibre:"",note:"",
     vegetarian:false,vegan:false,tags:[]};
   var tags=cf.tags||[];
   function has(t){return tags.indexOf(t)>=0;}
   var cats=(cf.categories&&cf.categories.length)?cf.categories:[cf.category||"protein"];
   return '<h2>'+(cf.id?"Edit my food":"Add my food")+'</h2>'+
     '<p class="small muted">Copy the values from the package label — <b>per 100 g</b>. '+
-    'It then appears in food search, marked “My food”.</p>'+
+    'It then appears in food search, marked “My food”. The same food from two brands '+
+    '(Greek yogurt · AH and Greek yogurt · Jumbo) stays two separate foods.</p>'+
     '<label class="field"><span>Food name</span><input type="text" id="cf-name" value="'+
-      esc(cf.name)+'" placeholder="e.g. My protein bar"></label>'+
+      esc(cf.name)+'" placeholder="e.g. Greek yogurt"></label>'+
+    brandFieldHTML("cf-brand",cf.brand)+
     '<label class="field"><span>Categories <span class="hint">(tick all that fit — e.g. lentils = Protein + Carbs; only for search filters)</span></span></label>'+
     '<div class="checkrow">'+
     [["protein","Protein"],["carbs","Carbs"],["fat","Fat"],["other","Other"]].map(function(o){
@@ -1081,8 +1330,8 @@ function customFoodFormHTML(cf){
     numHTML("cf-c","Carbs g per 100 g",cf.c,"e.g. 35","0.1")+
     numHTML("cf-f","Fat g per 100 g",cf.f,"e.g. 9","0.1")+
     numHTML("cf-fibre","Fibre g per 100 g <span class=\'hint\'>(optional)</span>",cf.fibre,"e.g. 5","0.1")+
-    '<label class="field"><span>Note / brand <span class="hint">(optional)</span></span>'+
-    '<input type="text" id="cf-note" value="'+esc(cf.note||"")+'" placeholder="e.g. brand name"></label>'+
+    '<label class="field"><span>Note <span class="hint">(optional)</span></span>'+
+    '<input type="text" id="cf-note" value="'+esc(cf.note||"")+'" placeholder="e.g. 0% fat, big pot"></label>'+
     '</div>'+
     '<label class="field"><span>Diet tags <span class="hint">(optional)</span></span></label><div class="checkrow">'+
     '<label><input type="checkbox" id="cf-vegetarian"'+(cf.vegetarian||has("vegetarian")?" checked":"")+'> Vegetarian</label>'+
@@ -1098,7 +1347,7 @@ function readCustomForm(){
   function v(id){var el=document.getElementById(id);return el?el.value:"";}
   function c(id){var el=document.getElementById(id);return !!(el&&el.checked);}
   var cats=["protein","carbs","fat","other"].filter(function(x){return c("cf-cat-"+x);});
-  return{name:v("cf-name"),categories:cats,k:v("cf-k"),p:v("cf-p"),c:v("cf-c"),
+  return{name:v("cf-name"),brand:v("cf-brand"),categories:cats,k:v("cf-k"),p:v("cf-p"),c:v("cf-c"),
     f:v("cf-f"),fibre:v("cf-fibre"),note:v("cf-note"),
     vegetarian:c("cf-vegetarian"),vegan:c("cf-vegan"),
     containsPork:c("cf-pork"),containsDairy:c("cf-dairy"),containsGluten:c("cf-gluten")};
@@ -1109,19 +1358,151 @@ function updateCustomWarning(){
   box.innerHTML=check.warning?'<div class="notice">⚠️ '+esc(check.warning)+'</div>':"";
 }
 
-/* ---------- wizard ---------- */
+/* ---------- manual target form (setup + Profile) ---------- */
+function manualFormHTML(pr,vals,prefix){
+  vals=vals||{};
+  var previewVals={kcal:vals.kcal,protein:vals.protein,carbs:vals.carbs,
+    fat:vals.fat,fibre:vals.fibre,waterL:vals.waterL,
+    goal:pr.goal,targetWeight:pr.targetWeight};
+  var h='<label class="field"><span>Your name <span class="hint">(optional)</span></span>'+
+    '<input type="text" id="'+prefix+'name" value="'+esc(pr.name)+
+    '" placeholder="e.g. Sara" autocomplete="name"></label>';
+  h+='<label class="field targetkcal"><span>Daily calories (kcal) *</span>'+
+    '<input type="number" inputmode="numeric" id="'+prefix+'kcal" value="'+
+    esc(vals.kcal==null?"":vals.kcal)+'" placeholder="e.g. 2700" step="10"></label>';
+  h+='<p class="small muted" style="margin:-4px 0 12px">Protein, carbs and fat are '+
+    'optional. Leave any of them blank and the app proposes it below — '+
+    'you can change every number before saving.</p>';
+  h+='<div class="grid3">'+
+    numHTML(prefix+"protein","Protein g/day <span class='hint'>optional</span>",vals.protein,"auto","1")+
+    numHTML(prefix+"carbs","Carbs g/day <span class='hint'>optional</span>",vals.carbs,"auto","1")+
+    numHTML(prefix+"fat","Fat g/day <span class='hint'>optional</span>",vals.fat,"auto","1")+
+    '</div>';
+  h+='<div id="'+prefix+'live">'+manualPreviewHTML(previewVals,pr.weight)+'</div>';
+  h+='<div class="grid2">'+
+    numHTML(prefix+"weight","Your weight kg <span class='hint'>(optional, for progress)</span>",pr.weight,"e.g. 80","0.1")+
+    numHTML(prefix+"targetWeight","Target weight kg <span class='hint'>(optional)</span>",pr.targetWeight,"e.g. 75","0.1")+
+    '</div>';
+  h+='<div class="grid2">'+
+    selHTML(prefix+"goal","Your goal",pr.goal,
+      [["lose","Lose fat"],["recomposition","Recomposition — lose fat, keep muscle"],
+       ["maintain","Maintain weight"],["gain","Gain muscle"]])+
+    selHTML(prefix+"meals","Meals per day",pr.meals,
+      [[3,"3 — breakfast, lunch, dinner"],[4,"4 — + snack"],[5,"5 — + snack and evening snack"]])+
+    '</div>';
+  h+='<div class="grid2">'+
+    numHTML(prefix+"fibre","Fibre g/day <span class='hint'>(optional)</span>",vals.fibre,"auto","1")+
+    numHTML(prefix+"water","Water litres/day <span class='hint'>(optional)</span>",vals.waterL,"auto","0.1")+
+    '</div>';
+  h+='<div class="checkrow"><label><input type="checkbox" id="'+prefix+'autoadjust"'+
+    (pr.autoAdjust===false?"":" checked")+'> Auto-adjust check every 14 days '+
+    '<span class="hint" style="color:var(--muted)">(may propose ±150 kcal from your '+
+    'weight trend; you tap Apply or Keep)</span></label></div>';
+  h+=dietCheckrowHTML(pr,prefix);
+  h+='<p class="small muted">This target applies from today. Past days keep showing '+
+    'against the target that applied then. Your log, history and foods never change.</p>';
+  h+='<div id="'+prefix+'error"></div>';
+  return h;
+}
+function readManualDOM(prefix){
+  function v(id){var el=document.getElementById(prefix+id);return el?el.value:"";}
+  var aa=document.getElementById(prefix+"autoadjust");
+  return{name:v("name"),kcal:v("kcal"),protein:v("protein"),carbs:v("carbs"),
+    fat:v("fat"),fibre:v("fibre"),waterL:v("water"),weight:v("weight"),
+    targetWeight:v("targetWeight"),goal:v("goal")||"maintain",
+    meals:+v("meals")||4,autoAdjust:aa?aa.checked:true};
+}
+function applyManualDOM(pr,prefix){
+  var vals=readManualDOM(prefix);
+  pr.name=vals.name;pr.weight=vals.weight;pr.targetWeight=vals.targetWeight;
+  pr.goal=vals.goal;pr.meals=vals.meals;pr.autoAdjust=vals.autoAdjust;
+  readDietForm(pr,prefix);
+  return vals;
+}
+function manualPreviewHTML(vals,weight){
+  var kcal=+vals.kcal;
+  if(!(kcal>=800&&kcal<=8000))
+    return '<div class="preview"><p class="small muted" style="margin:0">'+
+      'Enter your daily calories (800–8,000) and the proposed protein, '+
+      'carbs and fat appear here before you save.</p></div>';
+  var t=resolveManualTargets(vals,{weight:weight,goal:vals.goal||"maintain",
+    targetWeight:vals.targetWeight});
+  var notes=[];
+  if(isBlankVal(vals.protein))notes.push("Protein proposed: "+esc(t.proteinWhy.replace(/^proposed: /,""))+".");
+  if(isBlankVal(vals.fat))notes.push("Fat proposed: "+esc(t.fatWhy.replace(/^proposed: /,""))+".");
+  if(isBlankVal(vals.carbs))notes.push("Carbs: the remaining calories.");
+  var h='<div class="preview"><div class="pgrid">'+
+    '<div><div class="pv">'+fmt(t.kcal)+'</div><div class="pl">kcal / day</div></div>'+
+    '<div><div class="pv">'+t.protein+' g</div><div class="pl">Protein</div></div>'+
+    '<div><div class="pv">'+t.carbs+' g</div><div class="pl">Carbs</div></div>'+
+    '<div><div class="pv">'+t.fat+' g</div><div class="pl">Fat</div></div></div>'+
+    '<p class="small muted" style="margin:10px 0 0">'+
+    (notes.length?notes.join(" ")+" ":"")+
+    'Macros add up to '+fmt(t.macroKcal)+' kcal vs your '+fmt(t.kcal)+
+    ' kcal target. Fibre '+t.fibre+' g · water about '+(t.water/1000).toFixed(1)+
+    ' L/day.</p>';
+  t.warnings.forEach(function(w){h+='<div class="notice">⚠️ '+esc(w)+'</div>';});
+  return h+'</div>';
+}
+function updateManualLive(prefix){
+  var box=document.getElementById(prefix+"live");
+  if(!box)return;
+  var vals=readManualDOM(prefix);
+  box.innerHTML=manualPreviewHTML(vals,vals.weight);
+}
+function startManualEdit(){
+  ui.profileMode="manual";
+  var t=state.targets;
+  ui.profileDraftVals={kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
+    fibre:t.fibre,waterL:t.water?Math.round(t.water/100)/10:""};
+}
+
+/* ---------- wizard: choose your target, or calculate it ---------- */
 function wizardHTML(){
   if(!ui.wiz)ui.wiz=defaultProfile();
   var pr=ui.wiz,step=ui.wizStep;
+  if(!ui.wizMode){
+    return '<section class="card"><h2>Set your daily target</h2>'+
+      '<p class="muted">Then you simply add what you eat, and the scales show how much '+
+      'of your day you have eaten and what is left. Your data stays on this phone. '+
+      'You can switch between the two options any time in Profile.</p>'+
+      '<label class="field"><span>Your name <span class="hint">(optional)</span></span>'+
+      '<input type="text" id="choice-name" value="'+esc(pr.name)+
+      '" placeholder="e.g. Sara" autocomplete="name"></label>'+
+      '<div class="choicegrid">'+
+      '<button class="choicecard" data-action="wiz-choose" data-mode="manual">'+
+        '<div class="cic">🎯</div><div class="ct">I know my target</div>'+
+        '<div class="cd">Enter your daily calories yourself — for example a coach '+
+        'gave you 2,700 kcal. Protein, carbs and fat are optional: leave them blank '+
+        'and the app proposes a split you can change.</div></button>'+
+      '<button class="choicecard" data-action="wiz-choose" data-mode="calc">'+
+        '<div class="cic">🧮</div><div class="ct">Calculate for me</div>'+
+        '<div class="cd">Enter your age, height, weight, activity, training and goal, '+
+        'and the app calculates your daily calories, protein, carbs and fat — '+
+        'showing every step.</div></button>'+
+      '</div></section>';
+  }
+  if(ui.wizMode==="manual"){
+    var mvals=pr.manual||{};
+    return '<section class="card"><h2>🎯 I know my target</h2>'+
+      '<p class="muted">Enter your daily calories. Everything else is optional.</p>'+
+      manualFormHTML(pr,{kcal:mvals.kcal,protein:mvals.protein,carbs:mvals.carbs,
+        fat:mvals.fat,fibre:mvals.fibre,
+        waterL:mvals.water?Math.round(mvals.water/100)/10:""},"m-")+
+      '<div class="row"><button class="btn" data-action="wiz-choice-back">← Choose again</button>'+
+      '<button class="btn primary" data-action="wiz-manual-save">Save my target — start logging</button></div>'+
+      '</section>';
+  }
   var dots='<div class="wizdots">'+[1,2,3,4].map(function(i){
     return '<i class="'+(i<=step?"on":"")+'"></i>';}).join("")+'</div>';
-  var h='<section class="card"><h2>Build your diet</h2>'+
+  var h='<section class="card"><h2>🧮 Calculate for me</h2>'+
     '<p class="muted">Answer a few questions. The app calculates your daily calories, protein, '+
     'carbs and fat. Then you simply add what you eat, and the scales show how much of your '+
     'day you have eaten and what is left. Your data stays on this phone.</p>'+dots;
   if(step===1){
     h+='<h3>1 · About you</h3>'+profileFormHTML(pr,"w-","about");
-    h+='<div class="row"><button class="btn primary" data-action="wiz-next">Next →</button></div>';
+    h+='<div class="row"><button class="btn" data-action="wiz-choice-back">← Choose again</button>'+
+       '<button class="btn primary" data-action="wiz-next">Next →</button></div>';
   }else if(step===2){
     h+='<h3>2 · Activity &amp; training</h3>'+profileFormHTML(pr,"w-","activity");
     h+='<div class="row"><button class="btn" data-action="wiz-back">← Back</button>'+
@@ -1186,8 +1567,8 @@ function updateScalesUI(day){
 function entryHTML(e){
   var m=entryMacros(e);
   return '<button class="entry" data-action="edit-entry" data-id="'+esc(e.id)+'" '+
-    'aria-label="Edit '+esc(e.name)+'"><span class="emain">'+
-    '<span class="ename">'+esc(e.name)+'</span> '+
+    'aria-label="Edit '+esc(entryDisplayName(e))+'"><span class="emain">'+
+    '<span class="ename">'+esc(e.name)+'</span>'+brandHTML(e.brand)+' '+
     '<span class="muted">'+(e.grams?fmt(e.grams)+' g':'')+'</span>'+
     '<div class="emac">P '+fmt(m.p)+' · C '+fmt(m.c)+' · F '+fmt(m.f)+
     (m.fibre>0?' · fibre '+fmt(m.fibre):'')+'</div></span>'+
@@ -1292,7 +1673,7 @@ function daySummaryText(day){
     lines.push(MEAL_DEFS[m].label+" — "+fmt(mm.kcal)+" kcal · P "+fmt(mm.p)+" · C "+fmt(mm.c)+" · F "+fmt(mm.f));
     entries.forEach(function(en){
       var em=entryMacros(en);
-      lines.push("  • "+en.name+(en.grams?" "+en.grams+" g":"")+" — "+fmt(em.kcal)+" kcal · P "+fmt(em.p));
+      lines.push("  • "+entryDisplayName(en)+(en.grams?" "+en.grams+" g":"")+" — "+fmt(em.kcal)+" kcal · P "+fmt(em.p));
     });
     lines.push("");
   });
@@ -1310,7 +1691,7 @@ function pickerHTML(){
     ["my","My foods"],["recent","Recent"]];
   var h='<div class="spread"><h2 style="margin:0">Add to '+MEAL_DEFS[pk.meal].label+'</h2>'+
     '<button class="btn small" data-action="modal-close" aria-label="Close">× Close</button></div>'+
-    '<input type="search" id="food-search" placeholder="Search food… e.g. lentils dry, linzen, kip" '+
+    '<input type="search" id="food-search" placeholder="Search food or brand… e.g. AH yogurt, linzen, kip" '+
     'value="'+esc(pk.query)+'" autocomplete="off" style="margin-top:12px">'+
     '<div class="chips">'+chips.map(function(c){
       return '<button data-action="picker-chip" data-chip="'+c[0]+'" class="'+
@@ -1324,7 +1705,7 @@ function pickerHTML(){
 function foodRowHTML(food,recents){
   var r=recents?recents[food.id]:null;
   return '<button class="foodrow" data-action="pick-food" data-food="'+esc(food.id)+'">'+
-    '<span class="fmain"><span class="fname">'+esc(food.name)+'</span>'+catsBadge(food)+
+    '<span class="fmain"><span class="fname">'+esc(food.name)+'</span>'+brandHTML(food.brand)+catsBadge(food)+
     (food.custom?' <span class="orange small">· My food</span>':'')+
     '<div class="fmac">per 100 g: '+fmt(food.k)+' kcal · P '+food.p+' · C '+food.c+' · F '+food.f+
     (r?' · last time '+fmt(r.lastGrams)+' g':'')+'</div></span>'+
@@ -1364,7 +1745,7 @@ function amountHTML(){
   var h='<div class="spread"><button class="btn small" data-action="amount-back">‹ '+
     (editing?"Cancel":"Back")+'</button>'+
     '<span class="small muted">'+MEAL_DEFS[a.meal].label+'</span></div>'+
-    '<h2 style="margin-top:12px">'+esc(food.name)+catsBadge(food)+
+    '<h2 style="margin-top:12px">'+esc(food.name)+brandHTML(food.brand)+catsBadge(food)+
     (food.custom?' <span class="orange small">· My food</span>':'')+'</h2>'+
     '<p class="small muted">per 100 g: '+fmt(food.k)+' kcal · P '+food.p+' · C '+food.c+' · F '+food.f+
     (food.fibre!==""&&food.fibre!=null?' · fibre '+food.fibre:'')+'</p>'+
@@ -1378,7 +1759,7 @@ function amountHTML(){
     '<button class="stepbtn" data-action="amount-step" data-delta="'+(-step)+'" aria-label="Less">−</button>'+
     '<input type="range" class="portion-slider" id="amount-slider" min="0" max="'+max+'" step="'+step+'" '+
     'value="'+a.grams+'" style="--fillpct:'+(max>0?a.grams/max:0)+'" '+
-    'aria-label="Amount of '+esc(food.name)+': slide to change grams">'+
+    'aria-label="Amount of '+esc(foodDisplayName(food))+': slide to change grams">'+
     '<button class="stepbtn" data-action="amount-step" data-delta="'+step+'" aria-label="More">+</button></div>'+
     '<div id="amount-preview">'+amountPreviewHTML()+'</div>'+
     '<button class="btn primary" style="width:100%;min-height:58px;font-size:18px" data-action="amount-confirm">'+
@@ -1442,6 +1823,7 @@ function quickAddHTML(){
     '<p class="small muted">For restaurant food or anything without a label: type the totals '+
     'for what you ate.</p>'+
     '<label class="field"><span>Name</span><input type="text" id="q-name" placeholder="e.g. Restaurant pasta"></label>'+
+    brandFieldHTML("q-brand","")+
     '<div class="grid2">'+
     numHTML("q-grams","Grams <span class='hint'>(optional)</span>","","e.g. 350","1")+
     numHTML("q-kcal","Calories (kcal)","","e.g. 650","1")+
@@ -1477,6 +1859,8 @@ function trendPerWeek(entries){
 }
 function evaluateAdjustment(force){
   if(!state.profile||!state.targets)return null;
+  if(state.profile.autoAdjust===false){
+    state.adjustment.proposal=null;return null;}
   var adj=state.adjustment,today=todayISO();
   if(adj.proposal)return adj.proposal;
   if(adj.lastAppliedDate&&daysBetween(adj.lastAppliedDate,today)<14)return null;
@@ -1547,8 +1931,10 @@ function applyAdjustment(){
     t.fat=Math.max(0,r0((t.kcal-t.protein*4-100*4)/9));
     t.carbs=r0((t.kcal-t.protein*4-t.fat*9)/4);
   }
+  t.carbs=Math.max(0,t.carbs);
   t.adjustment=r0(t.kcal-t.tdee);
   t.expectedRate=Math.round((t.kcal-t.tdee)*7/7700*100)/100;
+  syncManualFromTargets();
   state.targetHistory.push({date:todayISO(),kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
     reason:"Auto-adjustment "+(prop.delta>0?"+":"−")+Math.abs(prop.delta)+" kcal — "+prop.reason,
     prevTargets:prev,auto:true});
@@ -1564,6 +1950,7 @@ function undoAdjustment(){
     var entry=state.targetHistory[i];
     if(entry.auto&&entry.prevTargets){
       state.targets=entry.prevTargets;
+      syncManualFromTargets();
       state.targetHistory.splice(i,1);
       state.adjustment.lastAppliedDate=null;
       state.adjustment.lastCheckDate=todayISO();
@@ -1650,6 +2037,9 @@ function progressHTML(){
       '<p class="small muted" style="margin:8px 0 0">Based on '+prop.weightDays+' weigh-ins and '+prop.eatDays+' logged-eat days.</p></div>';
     h+='<div class="row">'+(prop.delta?'<button class="btn primary" data-action="apply-adjust">Apply new target</button>':'')+
       '<button class="btn" data-action="keep-adjust">'+(prop.delta?"Keep current target":"OK")+'</button></div>';
+  }else if(pr.autoAdjust===false){
+    h+='<p>Auto-adjust is <b>off</b> — your target only changes when you edit it.</p>'+
+      '<button class="btn" data-action="goto-profile">Turn it on in Profile</button>';
   }else{
     var lastApplied=state.adjustment.lastAppliedDate;
     var waitDays=lastApplied?14-daysBetween(lastApplied,todayISO()):0;
@@ -1664,8 +2054,12 @@ function progressHTML(){
 
   h+='<section class="card"><h2>Current target</h2>'+
     '<p style="font-size:19px;margin:4px 0"><b>'+fmt(t.kcal)+' kcal</b> · Protein '+t.protein+' g · Carbs '+t.carbs+' g · Fat '+t.fat+' g</p>'+
-    '<p class="small muted">Maintenance estimate '+fmt(t.tdee)+' kcal · Fibre '+t.fibre+' g · Water about '+(t.water/1000).toFixed(1)+' L/day</p>'+
-    '<button class="btn" data-action="goto-profile">Recalculate from profile</button></section>';
+    '<p class="small muted">'+(t.mode==="manual"||pr.targetMode==="manual"?
+      '🎯 Your own target':'🧮 Calculated for you · Maintenance estimate '+fmt(t.tdee)+' kcal')+
+    ' · Fibre '+t.fibre+' g · Water about '+(t.water/1000).toFixed(1)+' L/day'+
+    ' · Auto-adjust '+(pr.autoAdjust===false?"off":"on")+'</p>'+
+    '<div class="row"><button class="btn" data-action="goto-manual">🎯 Edit my target</button>'+
+    '<button class="btn" data-action="goto-calc">🧮 Recalculate for me</button></div></section>';
 
   if(state.targetHistory.length){
     h+='<section class="card"><h2>Target history</h2><div style="overflow-x:auto"><table>'+
@@ -1684,24 +2078,59 @@ function progressHTML(){
 function profileHTML(){
   if(!state.profile)return wizardHTML();
   var pr=state.profile,t=state.targets;
-  var h='<section class="card"><h2>👤 Profile</h2>'+
-    '<p class="small muted">Change anything and recalculate. Your log history stays.</p>'+
-    profileFormHTML(pr,"p-","all")+
-    '<div class="row"><button class="btn primary" data-action="profile-save">Recalculate my diet</button></div>'+
-    '<div style="margin-top:14px"><h3>Your current daily targets</h3>'+
-    '<p style="font-size:19px"><b>'+fmt(t.kcal)+' kcal</b> · Protein '+t.protein+' g · Carbs '+t.carbs+' g · Fat '+t.fat+' g</p>'+
-    calcStepsHTML(pr,t)+'</div></section>';
+  var manual=t.mode==="manual"||pr.targetMode==="manual";
+  var h='<section class="card"><h2>🎯 Daily target</h2>'+
+    '<p class="small muted">'+(manual?
+      'Your own target, entered by you.':
+      'Calculated for you from your age, height, weight, activity, training and goal.')+
+    ' Switch any time — your log, history and foods stay, and the new target '+
+    'applies from today.</p>'+
+    '<div class="grid2" style="margin-bottom:12px">'+
+    '<div class="stat"><div class="sl">Calories</div><div class="sv">'+fmt(t.kcal)+'</div><div class="small muted">kcal / day</div></div>'+
+    '<div class="stat"><div class="sl">Protein</div><div class="sv">'+t.protein+' g</div><div class="small muted">per day</div></div>'+
+    '<div class="stat"><div class="sl">Carbs</div><div class="sv">'+t.carbs+' g</div><div class="small muted">per day</div></div>'+
+    '<div class="stat"><div class="sl">Fat</div><div class="sv">'+t.fat+' g</div><div class="small muted">per day</div></div></div>'+
+    '<p class="small muted">Fibre '+t.fibre+' g · Water about '+(t.water/1000).toFixed(1)+' L/day'+
+    (manual?'':' · Maintenance estimate '+fmt(t.tdee)+' kcal')+'</p>'+
+    '<div class="row">'+
+    '<button class="btn'+(manual?' primary':'')+'" data-action="edit-target">🎯 Edit my target</button>'+
+    '<button class="btn'+(manual?'':' primary')+'" data-action="recalc-target">🧮 Recalculate for me</button></div>'+
+    '<div class="checkrow" style="margin-top:14px"><label>'+
+    '<input type="checkbox" id="profile-autoadjust"'+(pr.autoAdjust===false?"":" checked")+'>'+
+    ' Auto-adjust check every 14 days</label></div>'+
+    '<p class="small muted" style="margin-top:-6px">When on, the app compares your real '+
+    'weight trend with the plan and may propose ±150 kcal. Nothing changes without your tap.</p>';
+  if(ui.profileMode==="manual"){
+    h+='<div style="margin-top:14px"><h3>🎯 Edit my target</h3>'+
+      manualFormHTML(pr,ui.profileDraftVals||{kcal:t.kcal,protein:t.protein,
+        carbs:t.carbs,fat:t.fat,fibre:t.fibre,
+        waterL:t.water?Math.round(t.water/100)/10:""},"pm-")+
+      '<div class="row"><button class="btn primary" data-action="manual-save-profile">Save my target</button>'+
+      '<button class="btn" data-action="profile-cancel">Cancel</button></div></div>';
+  }else if(ui.profileMode==="calc"){
+    h+='<div style="margin-top:14px"><h3>🧮 Recalculate for me</h3>'+
+      '<p class="small muted">Change anything and recalculate. Your log history stays.</p>'+
+      profileFormHTML(pr,"p-","all")+
+      '<div class="row"><button class="btn primary" data-action="profile-save">Recalculate my diet</button>'+
+      '<button class="btn" data-action="profile-cancel">Cancel</button></div></div>';
+  }else{
+    h+='<div style="margin-top:14px"><h3>How this target works</h3>'+
+      targetExplanationHTML(pr,t)+'</div>';
+  }
+  h+='</section>';
   h+='<section class="card"><h2>🍫 My foods</h2>'+
     '<p class="small muted">Your own foods, with values per 100 g from the package label. '+
     'They appear in food search, marked “My food”. Editing or deleting one never changes '+
-    'past log days — entries keep the values as eaten.</p>';
+    'past log days — entries keep the name, brand and values as eaten. '+
+    'Search finds your foods by brand too: “AH” or “ah yogurt”.</p>';
   var cfs=state.customFoods||[];
   if(cfs.length){
     cfs.forEach(function(cf){
       h+='<div class="spread" style="padding:10px 0;border-bottom:1px solid var(--line)"><div>'+
-        '<strong>'+esc(cf.name)+'</strong> <span class="small muted">· '+
+        '<strong>'+esc(cf.name)+'</strong>'+brandHTML(cf.brand)+
+        ' <span class="small muted">· '+
         esc(((cf.categories&&cf.categories.length)?cf.categories:[cf.category]).join(" + "))+
-        (cf.note?' · '+esc(cf.note):'')+'</span>'+
+        (cf.note&&cleanBrand(cf.note)!==cleanBrand(cf.brand)?' · '+esc(cf.note):'')+'</span>'+
         '<div class="small muted">per 100 g: '+fmt(+cf.k||0)+' kcal · P '+(+cf.p||0)+' · C '+(+cf.c||0)+' · F '+(+cf.f||0)+
         (cf.fibre!==""&&cf.fibre!=null?' · fibre '+(+cf.fibre||0):'')+'</div></div>'+
         '<span class="row"><button class="btn small" data-action="edit-custom" data-id="'+esc(cf.id)+'">Edit</button>'+
@@ -1722,13 +2151,13 @@ function profileHTML(){
 function helpHTML(){
   var h='<section class="card"><h2>❓ How Food Log works</h2>'+
    '<ol class="steps">'+
-   '<li><b>Set up once.</b> Enter age, height, weight, activity, training and goal. The app calculates your daily calories, protein, carbs and fat — and shows every step.</li>'+
+   '<li><b>Set up once — two options.</b> <b>🎯 I know my target:</b> enter your daily calories yourself (protein/carbs/fat optional — the app proposes a split you can change). Or <b>🧮 Calculate for me:</b> enter age, height, weight, activity, training and goal, and the app calculates your daily calories, protein, carbs and fat — showing every step. Switch any time in Profile with “Edit my target” / “Recalculate for me”; your log and foods stay.</li>'+
    '<li><b>Add what you eat.</b> Tap “＋ Add food” in a meal, search in English or Dutch — “lentils dry” and “linzen droog” both work (or use Recent / My foods), tap the food, then slide the orange line to your grams — or tap a serving like “1 egg 50 g”, or type the grams. Before you confirm, you see the kcal/protein/carbs/fat and what % of your day this food adds.</li>'+
    '<li><b>Read the scales.</b> The four bars at the top show eaten / target, the percentage, and what is left today. Protein turns green near 100%; calories and fat warn red over 100%.</li>'+
    '<li><b>Fix anything.</b> Tap an entry to change grams with the slider, move it to another meal, duplicate or delete it. “Copy yesterday” repeats a meal or the whole day in one tap.</li>'+
-   '<li><b>Your own foods.</b> “＋ Add my food” takes the package label values per 100 g. Foods can be in two categories — lentils are <b>P+C</b> (protein + carbs), eggs/cheese/nuts <b>P+F</b> — the badge just helps search; all macros always count. Restaurant food? Use “⚡ Quick add” and type the totals.</li>'+
+   '<li><b>Your own foods.</b> “＋ Add my food” takes the package label values per 100 g, with an optional <b>brand</b> — Greek yogurt · AH is a different food from Greek yogurt · Jumbo, and searching “AH” or “ah yogurt” finds it. Foods can be in two categories — lentils are <b>P+C</b> (protein + carbs), eggs/cheese/nuts <b>P+F</b> — the badge just helps search; all macros always count. Restaurant food? Use “⚡ Quick add” and type the totals.</li>'+
    '<li><b>Log weight &amp; training</b> under the meals, every day.</li>'+
-   '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself.</li>'+
+   '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating — also from your own manual target. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself, and you can turn auto-adjust off in Profile.</li>'+
    '</ol>'+
    '<p><b>Weighing food:</b> names say dry / cooked / raw where it matters — 100 g dry lentils (≈350 kcal, 25 g protein) is very different from 100 g cooked (≈116 kcal, 9 g protein). Weigh oil, peanut butter, cheese, rice and pasta for the first 2 weeks — oil is the most common hidden calorie.</p>'+
    '<p><b>Weighing yourself:</b> every morning after the toilet, before eating. Compare 7-day averages, never single days.</p>'+
@@ -1749,6 +2178,7 @@ function helpHTML(){
    '<li><b>Protein:</b> 2.2 g/kg target weight for losing/recomposition (or 2.6 g/kg lean mass if body fat % is known), 1.8 g/kg for gaining, 1.6 g/kg for maintaining.</li>'+
    '<li><b>Fat:</b> 0.8 g/kg. <b>Carbs:</b> all remaining calories. <b>Fibre:</b> 14 g per 1,000 kcal. <b>Water:</b> about 35 ml/kg.</li>'+
    '<li><b>Correction:</b> maintenance is an estimate. Your logged weight trend is the truth — that is why the 14-day check exists.</li>'+
+   '<li><b>Your own target:</b> only calories are required. Blank protein is proposed at about 2 g/kg body weight (capped at 40% of calories) or about 30% of calories without a weight; blank fat at about 25% of calories; blank carbs get the remaining calories. If your macros add up to a different kcal total, the calorie scale still uses the kcal you entered.</li>'+
    '</ol>'+
    '<p class="small muted">General guidance, not medical advice. Adults only. If you are pregnant, have an '+
    'eating-disorder history, diabetes, or use medication that affects weight, talk to a professional first.</p>'+
@@ -1847,7 +2277,10 @@ function copyEntries(fromDay,toDay,mealId){
 /* ---------- actions ---------- */
 document.addEventListener("input",function(ev){
   var el=ev.target;
+  if(el.id==="cf-brand"||el.id==="q-brand")syncBrandChips(el.id,el.value);
   if(el.id&&el.id.indexOf("cf-")===0){updateCustomWarning();return;}
+  if(el.id&&el.id.indexOf("pm-")===0){updateManualLive("pm-");return;}
+  if(el.id&&el.id.indexOf("m-")===0){updateManualLive("m-");return;}
   if(el.id==="food-search"&&ui.picker){
     ui.picker.query=el.value;
     var list=document.getElementById("food-list");
@@ -1871,6 +2304,15 @@ document.addEventListener("change",function(ev){
     var g=parseFloat(el.value);
     ui.amount.grams=isNaN(g)?0:clamp(Math.round(g),0,3000);
     el.value=ui.amount.grams;updateAmountUI();return;
+  }
+  if(el.id&&el.id.indexOf("pm-")===0){updateManualLive("pm-");return;}
+  if(el.id&&el.id.indexOf("m-")===0){updateManualLive("m-");return;}
+  if(el.id==="profile-autoadjust"&&state.profile){
+    state.profile.autoAdjust=el.checked;
+    if(!el.checked)state.adjustment.proposal=null;
+    save();
+    toast(el.checked?"Auto-adjust check on":"Auto-adjust off — target only changes when you edit it");
+    return;
   }
   if(!state.profile)return;
   var day=getDay(ui.date,true);if(!day)return;
@@ -1908,12 +2350,60 @@ document.addEventListener("click",function(ev){
   if(a==="modal-back"&&ev.target!==el)return;
   var day;
   switch(a){
-    case "tab":ui.tab=el.dataset.tab;window.scrollTo(0,0);render();break;
+    case "tab":ui.tab=el.dataset.tab;
+      if(ui.tab!=="profile")ui.profileMode=null;
+      window.scrollTo(0,0);render();break;
     case "date-prev":ui.date=addDays(ui.date,-1);render();break;
     case "date-next":ui.date=addDays(ui.date,1);render();break;
     case "date-today":ui.date=todayISO();render();break;
     case "goto-date":ui.date=el.dataset.date;ui.tab="today";window.scrollTo(0,0);render();break;
     case "goto-profile":ui.tab="profile";window.scrollTo(0,0);render();break;
+    case "wiz-choose":{
+      if(!ui.wiz)ui.wiz=defaultProfile();
+      var cname=document.getElementById("choice-name");
+      if(cname)ui.wiz.name=cname.value;
+      ui.wizMode=el.dataset.mode;
+      if(ui.wizMode==="calc")ui.wizStep=1;
+      window.scrollTo(0,0);render();break;}
+    case "wiz-choice-back":{
+      if(ui.wizMode==="manual"&&ui.wiz)ui.wiz.manual=applyManualDOM(ui.wiz,"m-");
+      else if(ui.wiz&&ui.wizStep===1)readProfileForm(ui.wiz,"w-","about");
+      ui.wizMode=null;window.scrollTo(0,0);render();break;}
+    case "wiz-manual-save":{
+      if(!ui.wiz)ui.wiz=defaultProfile();
+      var mwiz=ui.wiz;
+      var mvals=applyManualDOM(mwiz,"m-");
+      mwiz.manual=mvals;
+      var merrs=validateManual(mvals,mwiz);
+      if(merrs.length){
+        var mebox=document.getElementById("m-error");
+        if(mebox)mebox.innerHTML='<div class="notice bad">'+merrs.map(esc).join("<br>")+'</div>';
+        toast(merrs[0]);break;
+      }
+      saveManualTarget(mwiz,mvals,"My own target");
+      ui.wiz=null;ui.wizMode=null;ui.wizStep=1;ui.tab="today";ui.date=todayISO();
+      getDay(ui.date,true);window.scrollTo(0,0);render();
+      toast("Your target is ready — add your first food");break;}
+    case "edit-target":startManualEdit();window.scrollTo(0,0);render();break;
+    case "recalc-target":ui.profileMode="calc";window.scrollTo(0,0);render();break;
+    case "goto-manual":ui.tab="profile";startManualEdit();window.scrollTo(0,0);render();break;
+    case "goto-calc":ui.tab="profile";ui.profileMode="calc";window.scrollTo(0,0);render();break;
+    case "profile-cancel":ui.profileMode=null;render();break;
+    case "manual-save-profile":{
+      var mppr=JSON.parse(JSON.stringify(state.profile));
+      var mpvals=applyManualDOM(mppr,"pm-");
+      var mperrs=validateManual(mpvals,mppr);
+      if(mperrs.length){
+        var mpebox=document.getElementById("pm-error");
+        if(mpebox)mpebox.innerHTML='<div class="notice bad">'+mperrs.map(esc).join("<br>")+'</div>';
+        toast(mperrs[0]);break;
+      }
+      var wasManual=state.profile.targetMode==="manual"||
+        (state.targets&&state.targets.mode==="manual");
+      saveManualTarget(mppr,mpvals,
+        wasManual?"Edited my own target":"Switched to my own target");
+      ui.profileMode=null;ui.profileDraftVals=null;window.scrollTo(0,0);render();
+      toast("Target saved: "+fmt(state.targets.kcal)+" kcal/day — log history kept");break;}
 
     case "wiz-next":{
       var part=ui.wizStep===1?"about":ui.wizStep===2?"activity":"goal";
@@ -1934,10 +2424,18 @@ document.addEventListener("click",function(ev){
       ui.wizStep=Math.max(1,ui.wizStep-1);window.scrollTo(0,0);render();break;}
     case "wiz-start":{
       saveProfileAndTargets(ui.wiz,"First plan");
-      ui.wiz=null;ui.wizStep=1;ui.tab="today";ui.date=todayISO();
+      ui.wiz=null;ui.wizMode=null;ui.wizStep=1;ui.tab="today";ui.date=todayISO();
       getDay(ui.date,true);window.scrollTo(0,0);render();
       toast("Your targets are ready — add your first food");break;}
 
+    case "brand-chip":{
+      var bin=document.getElementById(el.dataset.target);
+      if(bin){
+        bin.value=(cleanBrand(bin.value).toLowerCase()===el.dataset.brand.toLowerCase())
+          ?"":el.dataset.brand;
+        syncBrandChips(el.dataset.target,bin.value);
+      }
+      break;}
     case "open-picker":{
       ui.picker={meal:el.dataset.meal,query:"",chip:"all"};
       ui.amount=null;
@@ -1988,12 +2486,12 @@ document.addEventListener("click",function(ev){
           entry.grams=amt.grams;
           var mealSel=document.getElementById("entry-meal");
           if(mealSel)entry.meal=mealSel.value;
-          toast(entry.name+" updated to "+amt.grams+" g");
+          toast(entryDisplayName(entry)+" updated to "+amt.grams+" g");
         }
       }else{
         day.entries.push(makeEntry(amt.meal,amt.food,amt.grams));
         var m=macrosOfPer100(amt.food,amt.grams);
-        toast("Added "+amt.food.name+" "+amt.grams+" g · "+fmt(m.kcal)+" kcal");
+        toast("Added "+foodDisplayName(amt.food)+" "+amt.grams+" g · "+fmt(m.kcal)+" kcal");
       }
       save();closeModal();render();break;}
     case "edit-entry":{
@@ -2013,7 +2511,8 @@ document.addEventListener("click",function(ev){
         tags:[],cats:["other"],max:700,serve:null});
       /* keep the entry's own snapshot values, not today's database */
       efood=JSON.parse(JSON.stringify(efood));
-      efood.name=en.name;efood.k=en.per100.k;efood.p=en.per100.p;
+      efood.name=en.name;efood.brand=cleanBrand(en.brand);
+      efood.k=en.per100.k;efood.p=en.per100.p;
       efood.c=en.per100.c;efood.f=en.per100.f;efood.fibre=en.per100.fibre;
       ui.picker=null;
       ui.amount={meal:en.meal,food:efood,grams:en.grams,entryId:en.id};
@@ -2025,7 +2524,7 @@ document.addEventListener("click",function(ev){
         var copy=JSON.parse(JSON.stringify(src));copy.id=uid();
         copy.grams=ui.amount.grams;
         day.entries.push(copy);save();
-        toast("Duplicated "+src.name);
+        toast("Duplicated "+entryDisplayName(src));
       }
       closeModal();render();break;}
     case "delete-entry":{
@@ -2033,7 +2532,7 @@ document.addEventListener("click",function(ev){
       var del=day.entries.filter(function(e){return e.id===ui.amount.entryId;})[0];
       day.entries=day.entries.filter(function(e){return e.id!==ui.amount.entryId;});
       save();closeModal();render();
-      toast("Deleted "+(del?del.name:"entry"));break;}
+      toast("Deleted "+(del?entryDisplayName(del):"entry"));break;}
     case "open-quick":{
       ui.amount=null;showModal(quickAddHTML());break;}
     case "quick-confirm":{
@@ -2045,19 +2544,25 @@ document.addEventListener("click",function(ev){
         if(qe)qe.innerHTML='<div class="notice bad">Give it a name and calories.</div>';
         break;}
       var meal2=ui.picker?ui.picker.meal:"snack";
-      day.entries.push({id:uid(),meal:meal2,name:qname,
+      var qbrandEl=document.getElementById("q-brand");
+      var qentry={id:uid(),meal:meal2,name:qname,
         grams:+document.getElementById("q-grams").value||0,
         totals:{kcal:+qkcal,
           p:+document.getElementById("q-p").value||0,
           c:+document.getElementById("q-c").value||0,
-          f:+document.getElementById("q-f").value||0}});
+          f:+document.getElementById("q-f").value||0}};
+      var qbrand=cleanBrand(qbrandEl?qbrandEl.value:"");
+      if(qbrand)qentry.brand=qbrand;
+      day.entries.push(qentry);
       save();closeModal();render();
-      toast("Added "+qname+" · "+fmt(+qkcal)+" kcal");break;}
+      toast("Added "+displayName(qname,qbrand)+" · "+fmt(+qkcal)+" kcal");break;}
     case "quick-save":{
       day=currentDay();
       var qe2=day.entries.filter(function(e){return e.id===el.dataset.id;})[0];
       if(qe2){
         qe2.name=document.getElementById("q-name").value.trim()||qe2.name;
+        var qbrand2=cleanBrand((document.getElementById("q-brand")||{}).value);
+        if(qbrand2)qe2.brand=qbrand2;else delete qe2.brand;
         qe2.grams=+document.getElementById("q-grams").value||0;
         qe2.totals={kcal:+document.getElementById("q-kcal").value||0,
           p:+document.getElementById("q-p").value||0,
@@ -2065,14 +2570,14 @@ document.addEventListener("click",function(ev){
           f:+document.getElementById("q-f").value||0};
         var qmeal=document.getElementById("entry-meal");
         if(qmeal)qe2.meal=qmeal.value;
-        save();toast("Updated "+qe2.name);
+        save();toast("Updated "+entryDisplayName(qe2));
       }
       closeModal();render();break;}
     case "quick-duplicate":{
       day=currentDay();
       var qsrc=day.entries.filter(function(e){return e.id===el.dataset.id;})[0];
       if(qsrc){var qcopy=JSON.parse(JSON.stringify(qsrc));qcopy.id=uid();
-        day.entries.push(qcopy);save();toast("Duplicated "+qsrc.name);}
+        day.entries.push(qcopy);save();toast("Duplicated "+entryDisplayName(qsrc));}
       closeModal();render();break;}
     case "quick-delete":{
       day=currentDay();
@@ -2097,6 +2602,8 @@ document.addEventListener("click",function(ev){
       day=currentDay();day.training.done=!day.training.done;save();render();break;}
 
     case "check-adjust":{
+      if(state.profile&&state.profile.autoAdjust===false){
+        toast("Auto-adjust is off — turn it on in Profile");break;}
       var prop=evaluateAdjustment(true);
       if(!prop)toast("Not enough data yet: need 8 weigh-ins + 8 logged-food days in 14 days");
       render();break;}
@@ -2111,14 +2618,13 @@ document.addEventListener("click",function(ev){
       readProfileForm(pr,"p-","all");
       var perrs=validateProfile(pr);
       if(perrs.length){toast(perrs[0]);break;}
-      saveProfileAndTargets(pr,"Recalculated from profile");
-      /* today/future days get the new meal groups; entries are kept */
-      var today=todayISO();
-      Object.keys(state.days).forEach(function(iso){
-        if(iso>=today)state.days[iso].mealIds=
-          (MEAL_IDS_BY_COUNT[pr.meals]||MEAL_IDS_BY_COUNT[4]).slice();
-      });
-      save();render();toast("Targets recalculated — log history kept");break;}
+      var wasManualCalc=state.profile.targetMode==="manual"||
+        (state.targets&&state.targets.mode==="manual");
+      saveProfileAndTargets(pr,wasManualCalc?
+        "Recalculated for me (switched from my own target)":
+        "Recalculated from profile");
+      ui.profileMode=null;
+      render();toast("Targets recalculated — log history kept");break;}
     case "open-custom-form":{
       ui.editingCustomId=null;
       ui.customReturnMeal=ui.picker?ui.picker.meal:null;
@@ -2143,23 +2649,24 @@ document.addEventListener("click",function(ev){
         ui.picker={meal:returnMeal,query:"",chip:"all"};
         ui.amount={meal:returnMeal,food:customFoodObj(saved),grams:100,entryId:null};
         showModal(amountHTML());
-        toast("Saved "+saved.name+" — now choose grams");
+        toast("Saved "+displayName(saved.name,saved.brand)+" — now choose grams");
       }else{
         closeModal();render();
-        toast("Saved "+saved.name);
+        toast("Saved "+displayName(saved.name,saved.brand));
       }
       break;}
     case "delete-custom":{
       var dcf=(state.customFoods||[]).filter(function(x){return x.id===el.dataset.id;})[0];
       if(!dcf)break;
-      showModal('<h2>Delete “'+esc(dcf.name)+'”?</h2>'+
+      showModal('<h2>Delete “'+esc(displayName(dcf.name,dcf.brand))+'”?</h2>'+
         '<p>It disappears from food search. Past log days keep their entries exactly as eaten.</p>'+
         '<div class="row"><button class="btn danger" data-action="delete-custom-confirm" data-id="'+
         esc(dcf.id)+'">Yes, delete</button>'+
         '<button class="btn" data-action="modal-close">Cancel</button></div>');
       break;}
     case "delete-custom-confirm":{
-      var dname=((state.customFoods||[]).filter(function(x){return x.id===el.dataset.id;})[0]||{}).name;
+      var dfood=((state.customFoods||[]).filter(function(x){return x.id===el.dataset.id;})[0]||{});
+      var dname=dfood.name?displayName(dfood.name,dfood.brand):null;
       deleteCustomFood(el.dataset.id);
       closeModal();render();
       toast("Deleted "+(dname||"food"));break;}
@@ -2167,7 +2674,8 @@ document.addEventListener("click",function(ev){
     case "import-confirm":{
       if(pendingImport){
         state=pendingImport;save();closeModal();
-        ui.tab="today";ui.date=todayISO();render();
+        ui.tab="today";ui.date=todayISO();ui.wiz=null;ui.wizMode=null;
+        ui.wizStep=1;ui.profileMode=null;render();
         toast("Backup imported");
       }break;}
     case "reset-1":
@@ -2181,7 +2689,8 @@ document.addEventListener("click",function(ev){
         '<button class="btn" data-action="modal-close">Keep my data</button></div>');break;
     case "reset-confirm":
       state=emptyState();save();closeModal();
-      ui.tab="today";ui.date=todayISO();ui.wiz=null;ui.wizStep=1;render();
+      ui.tab="today";ui.date=todayISO();ui.wiz=null;ui.wizMode=null;
+      ui.wizStep=1;ui.profileMode=null;render();
       toast("All data deleted");break;
     case "modal-close":closeModal();break;
     case "modal-back":closeModal();break;
@@ -2193,6 +2702,7 @@ function quickEditHTML(en){
     '<span class="small muted">'+MEAL_DEFS[en.meal].label+'</span></div>'+
     '<h2 style="margin-top:12px">⚡ Edit quick entry</h2>'+
     '<label class="field"><span>Name</span><input type="text" id="q-name" value="'+esc(en.name)+'"></label>'+
+    brandFieldHTML("q-brand",en.brand)+
     '<div class="grid2">'+
     numHTML("q-grams","Grams <span class='hint'>(optional)</span>",en.grams||"","","1")+
     numHTML("q-kcal","Calories (kcal)",en.totals.kcal,"","1")+
