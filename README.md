@@ -1,6 +1,6 @@
 # Food Log by Ali
 
-**Live app:** https://ali-bozorgmehr.github.io/diet-builder/
+**Live app:** https://ali-bozorgmehr.github.io/food-log/
 
 A free food log by Ali Bozorgmehr (@ali.science.fitness).
 Enter your sex, age, height, weight, activity, training and goal — the app
@@ -45,4 +45,4 @@ Each person who opens the link gets their own empty copy.
   18, have a medical condition or a history of eating disorders, talk to a
   professional first.
 
-Version 26 Dec 2026 · Food Log by Ali
+Version 27 Dec 2026 · Food Log by Ali

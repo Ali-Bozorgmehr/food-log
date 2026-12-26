@@ -186,7 +186,7 @@ svg.chart{width:100%;height:auto;display:block}
     <div class="handle">@ali.science.fitness</div>
   </header>
   <main id="app" aria-live="polite"></main>
-  <div class="footer">Food Log by Ali · @ali.science.fitness<br>Version 26 Dec 2026 · Food Log by Ali</div>
+  <div class="footer">Food Log by Ali · @ali.science.fitness<br>Version 27 Dec 2026 · Food Log by Ali</div>
 </div>
 <nav class="bottomnav" id="bottomnav" aria-label="Main"></nav>
 <div id="overlay"></div>
@@ -196,7 +196,7 @@ svg.chart{width:100%;height:auto;display:block}
    All data stays in localStorage on this phone. No account, no server.
    You add what you ate; the scales show % of your daily targets. */
 var LS_KEY = "dietBuilderByAli.v1";
-var VERSION = "26 Dec 2026 · Food Log by Ali";
+var VERSION = "27 Dec 2026 · Food Log by Ali";
 
 /* ---------- food database: macros per 100 g ----------
    Names say dry / cooked / raw where it matters. Cats are only for
@@ -293,6 +293,57 @@ var FOOD_LIST=[
 ];
 var FOOD_BY_ID={};
 FOOD_LIST.forEach(function(f){FOOD_BY_ID[f.id]=f;});
+/* English + Dutch search aliases (first word = strongest match).
+   Search only — names and macros above never change. */
+var FOOD_ALIASES={
+ skyr:"yoghurt yogurt kwark",kwark:"quark magere yoghurt yogurt",
+ greek:"yogurt griekse yoghurt",cottage:"huttenkase kaas kwark cheese",
+ whey:"eiwitpoeder proteinepoeder protein powder shake",
+ eggs:"ei eieren egg",eggwhites:"eiwit eiwitten egg white",
+ "chicken-raw":"kip kipfilet chicken breast rauw rauwe",
+ "chicken-cooked":"kip kipfilet chicken breast gekookt gebakken gegrild",
+ turkey:"kalkoen kalkoenfilet",chickenslices:"kip plakjes kipfilet beleg",
+ tuna:"tonijn vis fish blik",salmon:"zalm vis fish rauw",
+ cod:"kabeljauw vis fish witvis rauw",shrimp:"garnalen garnaal vis fish zeevruchten",
+ beef:"rundvlees gehakt rundergehakt mince rauw vlees",
+ pork:"varkensvlees varkenshaas tenderloin rauw vlees",
+ ham:"ham plakjes beleg varken",tempeh:"tempe",tofu:"tahoe soja",
+ edamame:"sojabonen soja bonen",
+ "lentils-dry":"linzen droog droge lentil ongekookt",
+ lentils:"linzen gekookt gekookte lentil",
+ beans:"bonen kidneybonen kidney gekookt",
+ chickpeas:"kikkererwten kikkererwt chickpea gekookt",
+ seitan:"tarwegluten",soyyoghurt:"sojayoghurt soja yoghurt yogurt",
+ soymilk:"sojamelk soja melk milk",pudding:"proteinepudding protein pudding",
+ milk:"melk halfvolle halfvol",
+ chocolatemilk:"chocolademelk chocomel melk",
+ oats:"havermout haver oatmeal droog",muesli:"musli granola droog",
+ bread:"brood volkorenbrood volkoren bruin",
+ whitebread:"witbrood wit brood",wrap:"tortilla",bagel:"broodje",
+ "rice-dry":"rijst droog droge ongekookt","rice-cooked":"rijst gekookt gekookte",
+ "pasta-dry":"pasta spaghetti penne macaroni droog droge ongekookt",
+ "pasta-cooked":"pasta spaghetti penne macaroni gekookt gekookte",
+ noodles:"noedels mie droog",couscous:"couscous droog",quinoa:"quinoa droog",
+ potato:"aardappel aardappelen aardappels rauw",
+ sweetpotato:"zoete aardappel bataat",fries:"friet patat frites aardappel",
+ banana:"banaan bananen",apple:"appel appels",
+ berries:"bessen aardbeien fruit",orange:"sinaasappel sinaasappels fruit",
+ dates:"dadels dadel",ricecakes:"rijstwafels rijstwafel",
+ honey:"honing",jam:"marmelade",sugar:"suiker",
+ pizza:"pizza",croissant:"croissant",chocolate:"chocolade chocola",
+ cookies:"koekjes koek cookie biscuit",cola:"frisdrank soda",
+ juice:"sinaasappelsap sap",oliveoil:"olijfolie olie oil",
+ butter:"boter roomboter",avocado:"avocado",
+ peanutbutter:"pindakaas pinda peanut",walnuts:"walnoten walnoot noten nuts",
+ almonds:"amandelen amandel noten nuts",
+ mixednuts:"noten gemengde nuts",cheese:"kaas jonge cheese",
+ feta:"feta kaas cheese",mozzarella:"mozzarella kaas cheese",
+ hummus:"houmous kikkererwten",lightmayo:"light mayonaise mayo saus",
+ mayo:"mayonaise mayo saus",coconutmilk:"kokosmelk kokos melk coconut",
+ veg:"groente groenten salade vegetables sla",
+ soup:"tomatensoep soep tomaat","coffee-milk":"koffie melk cappuccino latte",
+ beer:"bier pils",wine:"wijn rood wit"
+};
 /* old builder ids -> new ids (for migration) */
 var OLD_ID_MAP={chicken:"chicken-raw",rice:"rice-dry",pasta:"pasta-dry",lentils:"lentils"};
 var MEAL_DEFS={
@@ -858,8 +909,48 @@ function recentFoods(){
   });
   return out.slice(0,30);
 }
-function searchFoods(query,chip){
-  var q=(query||"").trim().toLowerCase();
+/* Forgiving search: partial words, several words in any order,
+   brackets/punctuation/case/accents ignored, English + Dutch aliases.
+   "lentils dry", "dry lentils", "lentil", "linzen" and "linzen droog"
+   all find Lentils / linzen (dry). */
+function normWords(s){
+  return String(s||"").toLowerCase()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g,"")
+    .replace(/[^a-z0-9]+/g," ").trim().split(/\s+/).filter(Boolean);
+}
+function foodWords(food){
+  return{name:normWords(food.name),
+    alias:normWords((FOOD_ALIASES[food.id]||"")+" "+(food.note||""))};
+}
+function tokenScore(token,words){
+  var best=0;
+  words.name.forEach(function(w,i){
+    var s=0;
+    if(w===token)s=100+(i===0?15:0);
+    else if(token.length>=2&&w.indexOf(token)===0)s=70;
+    else if(w.length>=3&&token.indexOf(w)===0)s=60;
+    if(s>best)best=s;
+  });
+  words.alias.forEach(function(w,i){
+    var s=0;
+    if(w===token)s=80-Math.min(i,5)*4;
+    else if(token.length>=2&&w.indexOf(token)===0)s=55;
+    else if(w.length>=3&&token.indexOf(w)===0)s=50;
+    if(s>best)best=s;
+  });
+  return best;
+}
+function foodSearchScore(food,tokens){
+  var words=foodWords(food),total=0;
+  for(var i=0;i<tokens.length;i++){
+    var s=tokenScore(tokens[i],words);
+    if(!s)return 0; /* every typed word must match (AND) */
+    total+=s;
+  }
+  if(words.name.join(" ")===tokens.join(" "))total+=100;
+  return total;
+}
+function chipFoods(chip){
   var list;
   if(chip==="recent"){
     list=recentFoods().map(function(r){return r.food;});
@@ -869,8 +960,51 @@ function searchFoods(query,chip){
     else if(chip&&chip!=="all")list=list.filter(function(f){
       return (f.cats||[]).indexOf(chip)>=0;});
   }
-  if(q)list=list.filter(function(f){return f.name.toLowerCase().indexOf(q)>=0;});
-  return list.slice(0,60);
+  return list;
+}
+function searchFoods(query,chip){
+  var tokens=normWords(query);
+  var list=chipFoods(chip);
+  if(!tokens.length)return list.slice(0,60);
+  return list.map(function(f,i){
+      return{food:f,score:foodSearchScore(f,tokens),i:i};})
+    .filter(function(x){return x.score>0;})
+    .sort(function(a,b){return b.score-a.score||a.i-b.i;})
+    .slice(0,60).map(function(x){return x.food;});
+}
+function editDistance(a,b){
+  var m=a.length,n=b.length,d=[],i,j;
+  for(i=0;i<=m;i++)d[i]=[i];
+  for(j=0;j<=n;j++)d[0][j]=j;
+  for(i=1;i<=m;i++)for(j=1;j<=n;j++)
+    d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,
+      d[i-1][j-1]+(a[i-1]===b[j-1]?0:1));
+  return d[m][n];
+}
+/* Closest foods when nothing matches exactly — never a dead end. */
+function suggestFoods(query){
+  var tokens=normWords(query);
+  if(!tokens.length)return[];
+  var list=allFoods().filter(function(f){return foodAllowed(f,state.profile);});
+  return list.map(function(f,i){
+      var words=foodWords(f),all=words.name.concat(words.alias),score=0;
+      tokens.forEach(function(t){
+        var best=tokenScore(t,words); /* a word that does match counts fully */
+        all.forEach(function(w){
+          var dist=editDistance(t,w);
+          var s=dist<=3?Math.max(0,34-dist*10):0;
+          var pre=0;
+          while(pre<Math.min(t.length,w.length)&&t[pre]===w[pre])pre++;
+          if(pre>=3)s=Math.max(s,pre*4);
+          if(s>best)best=s;
+        });
+        score+=best;
+      });
+      return{food:f,score:score,i:i};
+    })
+    .filter(function(x){return x.score>=24;})
+    .sort(function(a,b){return b.score-a.score||a.i-b.i;})
+    .slice(0,5).map(function(x){return x.food;});
 }
 
 /* ---------- custom foods (values per 100 g) ---------- */
@@ -1176,7 +1310,7 @@ function pickerHTML(){
     ["my","My foods"],["recent","Recent"]];
   var h='<div class="spread"><h2 style="margin:0">Add to '+MEAL_DEFS[pk.meal].label+'</h2>'+
     '<button class="btn small" data-action="modal-close" aria-label="Close">× Close</button></div>'+
-    '<input type="search" id="food-search" placeholder="Search food… e.g. linzen, skyr, rice" '+
+    '<input type="search" id="food-search" placeholder="Search food… e.g. lentils dry, linzen, kip" '+
     'value="'+esc(pk.query)+'" autocomplete="off" style="margin-top:12px">'+
     '<div class="chips">'+chips.map(function(c){
       return '<button data-action="picker-chip" data-chip="'+c[0]+'" class="'+
@@ -1187,26 +1321,36 @@ function pickerHTML(){
     '<div class="foodlist" id="food-list">'+foodListHTML()+'</div>';
   return h;
 }
+function foodRowHTML(food,recents){
+  var r=recents?recents[food.id]:null;
+  return '<button class="foodrow" data-action="pick-food" data-food="'+esc(food.id)+'">'+
+    '<span class="fmain"><span class="fname">'+esc(food.name)+'</span>'+catsBadge(food)+
+    (food.custom?' <span class="orange small">· My food</span>':'')+
+    '<div class="fmac">per 100 g: '+fmt(food.k)+' kcal · P '+food.p+' · C '+food.c+' · F '+food.f+
+    (r?' · last time '+fmt(r.lastGrams)+' g':'')+'</div></span>'+
+    '<span class="chev" style="color:var(--muted);font-size:20px">›</span></button>';
+}
 function foodListHTML(){
   var pk=ui.picker;
   var recents={};
   if(pk.chip==="recent")recentFoods().forEach(function(r){recents[r.food.id]=r;});
   var list=searchFoods(pk.query,pk.chip);
   if(!list.length){
+    var addBtn='<div class="row" style="padding:4px 2px 14px">'+
+      '<button class="btn small" data-action="open-custom-form">＋ Add my food (per 100 g)</button></div>';
+    if(normWords(pk.query).length){
+      var sugg=suggestFoods(pk.query);
+      return '<p class="muted" style="padding:14px 2px 6px">No exact match for “'+
+        esc(pk.query.trim())+'”.'+(sugg.length?" Closest foods:":"")+'</p>'+
+        sugg.map(function(f){return foodRowHTML(f,recents);}).join("")+addBtn;
+    }
     return '<p class="muted" style="padding:14px 2px">'+
       (pk.chip==="recent"?"Nothing logged yet — foods you add will appear here for one-tap re-add.":
        pk.chip==="my"?"No custom foods yet. Tap “Add my food” and copy the label values per 100 g.":
-       "No food found. Try another word, or add it as your own food.")+'</p>';
+       "No food found. Try another word, or add it as your own food.")+'</p>'+
+      (pk.chip==="my"?addBtn:"");
   }
-  return list.map(function(food){
-    var r=recents[food.id];
-    return '<button class="foodrow" data-action="pick-food" data-food="'+esc(food.id)+'">'+
-      '<span class="fmain"><span class="fname">'+esc(food.name)+'</span>'+catsBadge(food)+
-      (food.custom?' <span class="orange small">· My food</span>':'')+
-      '<div class="fmac">per 100 g: '+fmt(food.k)+' kcal · P '+food.p+' · C '+food.c+' · F '+food.f+
-      (r?' · last time '+fmt(r.lastGrams)+' g':'')+'</div></span>'+
-      '<span class="chev" style="color:var(--muted);font-size:20px">›</span></button>';
-  }).join("");
+  return list.map(function(food){return foodRowHTML(food,recents);}).join("");
 }
 function amountMax(food,grams){
   return Math.max(food.max||500,grams*2,100);
@@ -1579,7 +1723,7 @@ function helpHTML(){
   var h='<section class="card"><h2>❓ How Food Log works</h2>'+
    '<ol class="steps">'+
    '<li><b>Set up once.</b> Enter age, height, weight, activity, training and goal. The app calculates your daily calories, protein, carbs and fat — and shows every step.</li>'+
-   '<li><b>Add what you eat.</b> Tap “＋ Add food” in a meal, search (or use Recent / My foods), tap the food, then slide the orange line to your grams — or tap a serving like “1 egg 50 g”, or type the grams. Before you confirm, you see the kcal/protein/carbs/fat and what % of your day this food adds.</li>'+
+   '<li><b>Add what you eat.</b> Tap “＋ Add food” in a meal, search in English or Dutch — “lentils dry” and “linzen droog” both work (or use Recent / My foods), tap the food, then slide the orange line to your grams — or tap a serving like “1 egg 50 g”, or type the grams. Before you confirm, you see the kcal/protein/carbs/fat and what % of your day this food adds.</li>'+
    '<li><b>Read the scales.</b> The four bars at the top show eaten / target, the percentage, and what is left today. Protein turns green near 100%; calories and fat warn red over 100%.</li>'+
    '<li><b>Fix anything.</b> Tap an entry to change grams with the slider, move it to another meal, duplicate or delete it. “Copy yesterday” repeats a meal or the whole day in one tap.</li>'+
    '<li><b>Your own foods.</b> “＋ Add my food” takes the package label values per 100 g. Foods can be in two categories — lentils are <b>P+C</b> (protein + carbs), eggs/cheese/nuts <b>P+F</b> — the badge just helps search; all macros always count. Restaurant food? Use “⚡ Quick add” and type the totals.</li>'+
@@ -1593,7 +1737,8 @@ function helpHTML(){
    '<p><b>iPhone (Safari):</b> tap Share → “Add to Home Screen” → Add.</p>'+
    '<p><b>Android (Chrome):</b> tap the ⋮ menu → “Install app” or “Add to Home screen”.</p>'+
    '<p class="small muted">After the first load it works offline. Each person gets their own empty copy — '+
-   'share the app link with friends and their data stays on their phone, yours stays on yours.</p>'+
+   'share the app link with friends and their data stays on their phone, yours stays on yours:<br>'+
+   '<a href="https://ali-bozorgmehr.github.io/food-log/" target="_blank" rel="noopener">ali-bozorgmehr.github.io/food-log</a></p>'+
    (state.profile?'<div class="row"><button class="btn" data-action="copy-summary">📋 Copy day summary</button></div>':'')+
    '</section>';
   h+='<section class="card"><h2>🧮 The calculation, in short</h2>'+
