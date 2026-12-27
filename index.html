@@ -311,6 +311,10 @@ details summary{min-height:52px;display:flex;align-items:center;font-weight:800;
   text-decoration:none;word-break:break-all;margin:0 0 6px;padding:8px 4px}
 .share-link:active{text-decoration:underline}
 .share-section .profile-actions{text-align:left}
+.food-note-line{color:var(--muted);font-size:14px;font-weight:600;margin-top:3px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.food-note-full{color:var(--muted);font-size:15px;font-weight:600;margin:10px 0 0;
+  white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -330,7 +334,7 @@ var LS_KEY = "dietBuilderByAli.v1";
 var LS_SHARED_CACHE = "foodLogByAli.sharedFoods.v1";
 var LS_ADMIN_CODE = "foodLogByAli.adminCode.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
-var VERSION = "27 Dec 2026 · Food Log by Ali · Share";
+var VERSION = "27 Dec 2026 · Food Log by Ali · Food notes";
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -390,6 +394,15 @@ function cleanBrand(v){return String(v==null?"":v)
   .replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim().slice(0,60);}
 function brandHTML(brand){brand=cleanBrand(brand);
   return brand?' <span class="brandtag">· '+esc(brand)+'</span>':"";}
+/* Optional food note (portion weights, where to buy, taste, preparation):
+   multi-line, max 300 characters. Control characters are stripped. */
+function cleanNote(v){return String(v==null?"":v).replace(/\r\n?/g,"\n")
+  .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g," ")
+  .replace(/\n{3,}/g,"\n\n").trim().slice(0,300).trim();}
+function noteLineHTML(note){note=cleanNote(note);
+  return note?'<div class="food-note-line">'+esc(note.replace(/\s+/g," "))+'</div>':"";}
+function noteFullHTML(note){note=cleanNote(note);
+  return note?'<p class="food-note-full">'+esc(note)+'</p>':"";}
 function displayName(name,brand){brand=cleanBrand(brand);
   return String(name||"")+(brand?" · "+brand:"");}
 function foodDisplayName(food){return displayName(food&&food.name,food&&food.brand);}
@@ -452,10 +465,11 @@ function macrosOfPer100(per100,grams){var x=grams/100;
 function macroText(m){return fmt(m.kcal)+' kcal · P '+fmt(m.p)+' · C '+fmt(m.c)+' · F '+fmt(m.f);}
 
 /* ---------- entries: one simple list per day, in the order added ----------
-   entry = {id, name, brand?, grams, foodId?, time?, per100:{k,p,c,f} }
-   or totals entry {id, name, brand?, grams, time?, totals:{kcal,p,c,f}}
+   entry = {id, name, brand?, note?, grams, foodId?, time?, per100:{k,p,c,f} }
+   or totals entry {id, name, brand?, note?, grams, time?, totals:{kcal,p,c,f}}
    No meals: old entries with a meal field simply flatten into the day list.
-   Brand is a snapshot: editing/deleting the food later never rewrites history. */
+   Brand and note are snapshots: editing/deleting the food later never
+   rewrites history. */
 function entryMacros(e){
   if(e.totals)return{kcal:numOr(e.totals.kcal),p:numOr(e.totals.p),
     c:numOr(e.totals.c),f:numOr(e.totals.f)};
@@ -478,6 +492,7 @@ function makeEntry(food,grams,stamp){
   var e={id:uid(),foodId:food.id||null,name:food.name,grams:grams,
     per100:{k:food.k,p:food.p,c:food.c,f:food.f}};
   var brand=cleanBrand(food.brand);if(brand)e.brand=brand;
+  var note=cleanNote(food.note);if(note)e.note=note;
   if(stamp)e.time=nowTime();
   return e;
 }
@@ -499,6 +514,7 @@ function sanitizeCustomFoods(list){
     var item={id:cf.id,name:String(cf.name||"My food").slice(0,80),
       brand:cleanBrand(cf.brand),
       k:num(cf.k,950),p:num(cf.p,100),c:num(cf.c,100),f:num(cf.f,100)};
+    var cfNote=cleanNote(cf.note);if(cfNote)item.note=cfNote;
     /* link to the shared copy Ali published (not a secret; publishing
        still needs his code, which is never stored in state or backups) */
     if(/^[A-Za-z0-9_-]{1,80}$/.test(String(cf.sharedId||"")))
@@ -508,7 +524,7 @@ function sanitizeCustomFoods(list){
   return out;
 }
 function customFoodObj(cf){
-  return{id:cf.id,name:cf.name,brand:cleanBrand(cf.brand),
+  return{id:cf.id,name:cf.name,brand:cleanBrand(cf.brand),note:cleanNote(cf.note),
     k:numOr(cf.k),p:numOr(cf.p),c:numOr(cf.c),f:numOr(cf.f),custom:true,serve:null};
 }
 function migrateDay(day,customById){
@@ -525,7 +541,8 @@ function migrateDay(day,customById){
         (Array.isArray(v)?v:[v]).forEach(function(it){
           if(!it||!it.id||it.id==="none"||!(+it.grams>0))return;
           var food=null;
-          if(it.snapshot)food={id:it.id,name:it.snapshot.name,brand:it.snapshot.brand,k:it.snapshot.k,
+          if(it.snapshot)food={id:it.id,name:it.snapshot.name,brand:it.snapshot.brand,
+            note:it.snapshot.note,k:it.snapshot.k,
             p:it.snapshot.p,c:it.snapshot.c,f:it.snapshot.f};
           else if(customById[it.id])food=customFoodObj(customById[it.id]);
           if(!food)return;
@@ -538,6 +555,7 @@ function migrateDay(day,customById){
       var extra={id:uid(),name:String(x.name||"Extra"),
         grams:+x.grams||0,totals:{kcal:+x.kcal||0,p:+x.p||0,c:+x.c||0,f:+x.f||0}};
       var xbrand=cleanBrand(x.brand);if(xbrand)extra.brand=xbrand;
+      var xnote=cleanNote(x.note);if(xnote)extra.note=xnote;
       day.entries.push(extra);
     });
   }
@@ -562,6 +580,7 @@ function sanitizeDay(day){
     if(/^([01]\d|2[0-3]):[0-5]\d$/.test(String(e.time||"")))out.time=String(e.time);
     if(e.foodId&&/^[A-Za-z0-9-]{1,80}$/.test(String(e.foodId)))out.foodId=String(e.foodId);
     var ebrand=cleanBrand(e.brand);if(ebrand)out.brand=ebrand;
+    var enote=cleanNote(e.note);if(enote)out.note=enote;
     if(e.totals&&typeof e.totals==="object"){
       out.totals={kcal:num(e.totals.kcal,20000),p:num(e.totals.p,2000),
         c:num(e.totals.c,2000),f:num(e.totals.f,2000)};
@@ -1023,16 +1042,18 @@ function recentFoods(){
   });
   return out.slice(0,30);
 }
-/* Forgiving search over name + brand: partial words, several words in
-   any order, punctuation/case/accents ignored. "AH", "yogurt" and
-   "ah yogurt" all find Greek yogurt · AH. */
+/* Forgiving search over name + brand + note: partial words, several words
+   in any order, punctuation/case/accents ignored. "AH", "yogurt" and
+   "ah yogurt" all find Greek yogurt · AH; note words match too, so
+   "egg 50" finds an egg whose note says 1 egg = 50 g. */
 function normWords(s){
   return String(s||"").toLowerCase()
     .normalize("NFD").replace(/[\u0300-\u036f]/g,"")
     .replace(/[^a-z0-9]+/g," ").trim().split(/\s+/).filter(Boolean);
 }
 function foodWords(food){
-  return{name:normWords(displayName(food.name,food.brand)),alias:[]};
+  return{name:normWords(displayName(food.name,food.brand)),
+    alias:normWords(cleanNote(food.note))};
 }
 function tokenScore(token,words){
   var best=0;
@@ -1168,8 +1189,10 @@ function saveCustomFood(v,editingId){
     state.customFoods.push(food);}
   food.name=v.name.trim();
   food.brand=cleanBrand(v.brand);
+  var foodNote=cleanNote(v.note);
+  if(foodNote)food.note=foodNote;else delete food.note;
   food.k=parseNum(v.k);food.p=parseNum(v.p);food.c=parseNum(v.c);food.f=parseNum(v.f);
-  ["category","categories","fibre","nutrients","note","thumb","tags",
+  ["category","categories","fibre","nutrients","thumb","tags",
    "vegetarian","vegan"].forEach(function(k){delete food[k];});
   save();
   return{food:food,warning:check.warning};
@@ -1180,7 +1203,7 @@ function deleteCustomFood(foodId){
   save();
 }
 function customFoodFormHTML(cf){
-  cf=cf||{name:"",brand:"",k:"",p:"",c:"",f:""};
+  cf=cf||{name:"",brand:"",note:"",k:"",p:"",c:"",f:""};
   var h='<h2>'+(cf.id||ui.editingCustomId?"Edit my food":"Add my food")+'</h2>'+
     '<p class="small muted">Copy the values <b>per 100 g</b> from the package. '+
     'The same food from two brands (Greek yogurt · AH and Greek yogurt · Jumbo) '+
@@ -1189,6 +1212,10 @@ function customFoodFormHTML(cf){
   h+='<label class="field"><span>Name</span><input type="text" id="cf-name" value="'+
       esc(cf.name)+'" placeholder="e.g. Greek yogurt"></label>'+
     brandFieldHTML("cf-brand",cf.brand)+
+    '<label class="field"><span>Note <span class="hint">(optional)</span></span>'+
+    '<textarea id="cf-note" maxlength="300" rows="2" '+
+    'placeholder="e.g. 1 egg = 50 g, white = 33 g">'+esc(cleanNote(cf.note))+
+    '</textarea></label>'+
     '<div class="grid2">'+
     numHTML("cf-k","Energy (kcal) per 100 g",cf.k,"e.g. 97","1")+
     numHTML("cf-p","Protein (g) per 100 g",cf.p,"e.g. 9","0.1")+
@@ -1202,7 +1229,8 @@ function customFoodFormHTML(cf){
 }
 function readCustomForm(){
   function v(id){var el=document.getElementById(id);return el?el.value:"";}
-  return{name:v("cf-name"),brand:v("cf-brand"),k:normNumVal(v("cf-k")),
+  return{name:v("cf-name"),brand:v("cf-brand"),note:v("cf-note"),
+    k:normNumVal(v("cf-k")),
     p:normNumVal(v("cf-p")),c:normNumVal(v("cf-c")),f:normNumVal(v("cf-f"))};
 }
 function updateCustomWarning(){
@@ -1226,7 +1254,7 @@ function sanitizeSharedFood(raw){
   if(!name)return null;
   function num(v,max){var n=+v;return isNaN(n)?0:clamp(n,0,max);}
   return{id:"shared-"+sid.replace(/[^A-Za-z0-9-]/g,"-"),sharedId:sid,
-    name:name,brand:cleanBrand(raw.brand),
+    name:name,brand:cleanBrand(raw.brand),note:cleanNote(raw.note),
     k:num(raw.kcal!=null?raw.kcal:raw.k,950),
     p:num(raw.protein!=null?raw.protein:raw.p,100),
     c:num(raw.carbs!=null?raw.carbs:raw.c,100),
@@ -1258,8 +1286,8 @@ function saveSharedCache(){
     localStorage.setItem(LS_SHARED_CACHE,JSON.stringify({
       fetchedAt:sharedState.fetchedAt,
       foods:sharedState.foods.map(function(f){
-        return{id:f.sharedId,name:f.name,brand:f.brand,kcal:f.k,
-          protein:f.p,carbs:f.c,fat:f.f,updated_at:f.updated_at};})
+        return{id:f.sharedId,name:f.name,brand:f.brand,note:cleanNote(f.note),
+          kcal:f.k,protein:f.p,carbs:f.c,fat:f.f,updated_at:f.updated_at};})
     }));
   }catch(e){/* cache is a convenience; logging must never block on it */}
 }
@@ -1277,7 +1305,8 @@ function sharedMatchFor(cf,list){
   return list.filter(function(f){return foodKey(f.name,f.brand)===key;})[0]||null;
 }
 function sameValues(cf,shared){
-  return Math.abs(numOr(cf.k)-shared.k)<0.001&&
+  return cleanNote(cf.note)===cleanNote(shared.note)&&
+    Math.abs(numOr(cf.k)-shared.k)<0.001&&
     Math.abs(numOr(cf.p)-shared.p)<0.001&&
     Math.abs(numOr(cf.c)-shared.c)<0.001&&
     Math.abs(numOr(cf.f)-shared.f)<0.001;
@@ -1348,6 +1377,7 @@ function sharedNoteHTML(){
 }
 function publishPayload(cf){
   return{name:String(cf.name||"").trim(),brand:cleanBrand(cf.brand),
+    note:cleanNote(cf.note),
     kcal:numOr(cf.k),protein:numOr(cf.p),carbs:numOr(cf.c),fat:numOr(cf.f)};
 }
 function publishRequest(method,sharedId,cf){
@@ -1381,7 +1411,8 @@ function notePublished(cf,result,working){
        "publish all" still updates instead of creating a second copy */
     var match=sharedMatchFor(cf,working);
     var entry={id:"shared-pending",sharedId:cf.sharedId||"pending-"+cf.id,
-      name:cf.name,brand:cleanBrand(cf.brand),k:numOr(cf.k),p:numOr(cf.p),
+      name:cf.name,brand:cleanBrand(cf.brand),note:cleanNote(cf.note),
+      k:numOr(cf.k),p:numOr(cf.p),
       c:numOr(cf.c),f:numOr(cf.f),shared:true,custom:false,serve:null};
     if(match)working[working.indexOf(match)]=entry;else working.push(entry);
   }
@@ -1701,13 +1732,22 @@ function entryHTML(e,target){
     (e.time?(e.grams?' · ':'')+esc(e.time):'')+'</div></span>'+
     '<span class="ekcal">'+fmt(m.kcal)+' kcal</span><span class="chev">›</span></button>';
 }
+function entryNote(e){
+  var note=cleanNote(e&&e.note);if(note)return note;
+  if(!e||!e.foodId)return "";
+  var cf=(state.customFoods||[]).filter(function(x){return x.id===e.foodId;})[0];
+  if(cf)return cleanNote(cf.note);
+  var sf=(typeof sharedState!=="undefined"?sharedState.foods:[])
+    .filter(function(x){return x.id===e.foodId;})[0];
+  return sf?cleanNote(sf.note):"";
+}
 function entrySheetHTML(e,day){
   var m=entryMacros(e),t=day.target;
   var pct=t&&t.kcal>0?r0(m.kcal/t.kcal*100):0;
   return '<div class="spread"><h2 style="margin:0">'+esc(e.name)+brandHTML(e.brand)+'</h2>'+
     '<button class="btn small" data-action="modal-close" aria-label="Close">× Close</button></div>'+
     '<p class="muted" style="margin:10px 0 0">'+(e.grams?fmtGrams(e.grams)+' g':'')+
-    (e.time?' · '+esc(e.time):'')+'</p>'+
+    (e.time?' · '+esc(e.time):'')+'</p>'+noteFullHTML(entryNote(e))+
     '<p class="sheet-macros">'+fmt(m.kcal)+' kcal · P '+fmt(m.p)+' g · C '+fmt(m.c)+' g · F '+fmt(m.f)+' g</p>'+
     '<p class="sheet-pct">'+pct+'% of '+(day.date===todayISO()?"today's":"the day's")+' calories</p>'+
     '<div class="sheet-actions">'+
@@ -1805,8 +1845,8 @@ function pickerHTML(){
   var hasFoods=(state.customFoods||[]).length>0||sharedState.foods.length>0;
   return '<div class="spread"><h2 style="margin:0">Add food</h2>'+
     '<button class="btn small" data-action="modal-close" aria-label="Close">× Close</button></div>'+
-    (hasFoods?'<input type="search" id="food-search" class="search-big" placeholder="Search my foods or Shared by Ali…" '+
-    'value="'+esc(pk.query)+'" autocomplete="off" style="margin-top:18px" aria-label="Search my foods or Shared by Ali">':'')+
+    (hasFoods?'<input type="search" id="food-search" class="search-big" placeholder="Search name, brand or note…" '+
+    'value="'+esc(pk.query)+'" autocomplete="off" style="margin-top:18px" aria-label="Search my foods or Shared by Ali by name, brand or note">':'')+
     '<div class="foodlist" id="food-list">'+foodListHTML()+'</div>'+
     '<div class="sheet-actions">'+
     '<button class="btn '+(hasFoods?'':'primary big')+'" data-action="open-custom-form">+ Add my food</button></div>';
@@ -1816,6 +1856,7 @@ function foodRowHTML(food,recents){
   return '<button class="foodrow" data-action="pick-food" data-food="'+esc(food.id)+'">'+
     '<span class="fmain"><span class="fname">'+esc(food.name)+'</span>'+brandHTML(food.brand)+
     (food.shared?'<span class="sharedtag">Shared</span>':'')+
+    noteLineHTML(food.note)+
     (r?'<div class="fmac">last time '+fmtGrams(r.lastGrams)+' g</div>':'')+'</span>'+
     '<span class="fkcal">'+fmt(food.k)+' kcal<span>per 100 g</span></span>'+
     '<span class="chev" style="color:var(--muted);font-size:20px">›</span></button>';
@@ -1870,6 +1911,7 @@ function amountHTML(){
     (editing?"Cancel":"Back")+'</button></div>'+
     '<h2 class="amount-name">'+esc(food.name)+brandHTML(food.brand)+
     (food.shared?'<span class="sharedtag">Shared</span>':'')+'</h2>'+
+    noteFullHTML(food.note)+
     '<p class="muted" style="margin:8px 0 0">per 100 g: '+fmt(food.k)+' kcal · P '+food.p+' · C '+food.c+' · F '+food.f+'</p>'+
     '<div class="presets">'+presets.map(function(s){
       return '<button data-action="preset" data-grams="'+s[1]+'" class="'+
@@ -2195,6 +2237,7 @@ function myFoodsListHTML(){
   return cfs.map(function(cf){
     return '<div style="padding:16px 0;border-bottom:1px solid var(--line)">'+
       '<strong>'+esc(cf.name)+'</strong>'+brandHTML(cf.brand)+
+      noteLineHTML(cf.note)+
       '<div class="small muted" style="margin:4px 0 12px">per 100 g: '+fmt(numOr(cf.k))+
       ' kcal · P '+numOr(cf.p)+' · C '+numOr(cf.c)+' · F '+numOr(cf.f)+'</div>'+
       '<span class="row"><button class="btn small" data-action="edit-custom" data-id="'+
@@ -2389,10 +2432,10 @@ function helpHTML(){
    '<section class="card"><h2>How Food Log works</h2>'+
    '<ol class="steps">'+
    '<li><b>Set up once — two options.</b> <b>🎯 I know my target:</b> enter your daily calories yourself (protein/carbs/fat optional — the app proposes a split you can change). Or <b>🧮 Calculate for me:</b> enter age, height, weight, activity, training and goal (only to calculate the target — you never log activity daily), and the app calculates your daily calories, protein, carbs and fat — showing every step. Switch any time in Profile with “Edit my target” / “Recalculate for me”; your log and foods stay.</li>'+
-   '<li><b>Add what you eat.</b> Tap the big “＋ Add food” button and choose from <b>My foods</b> or <b>Shared by Ali</b> — Recent shows what you ate last, or search by name or brand (“AH” and “ah yogurt” both find Greek yogurt · AH). Then slide the orange line to your grams (0–500 g, or type more). Before you confirm, you see the energy, protein, carbs and fat, and what % of your day this food adds. On a shared food you can also tap “Save to my foods” to keep your own copy.</li>'+
+   '<li><b>Add what you eat.</b> Tap the big “＋ Add food” button and choose from <b>My foods</b> or <b>Shared by Ali</b> — Recent shows what you ate last, or search by name, brand or note (“AH” and “ah yogurt” both find Greek yogurt · AH). Then slide the orange line to your grams (0–500 g, or type more). Before you confirm, you see the energy, protein, carbs and fat, and what % of your day this food adds. On a shared food you can also tap “Save to my foods” to keep your own copy.</li>'+
    '<li><b>Read the scales.</b> The big card at the top shows your calories and % of target; below it, protein, carbs and fat. Protein turns green near 100%; calories and fat warn red over 100%.</li>'+
    '<li><b>Fix anything.</b> Tap an entry to change grams with the slider, duplicate or delete it. “Copy yesterday’s food” repeats all of yesterday’s foods in one tap. There are no separate meals — just one list for the day, in the order you added.</li>'+
-   '<li><b>Add your foods yourself.</b> My foods starts empty — every food there is one you added. Tap “＋ Add my food”, give it a name and an optional <b>brand</b> (Greek yogurt · AH is a different food from Greek yogurt · Jumbo), and copy only four values per 100 g from the package: <b>energy (kcal), protein, carbs and fat (total)</b>. It is saved in My foods for good — edit or delete it any time in Profile.</li>'+
+   '<li><b>Add your foods yourself.</b> My foods starts empty — every food there is one you added. Tap “＋ Add my food”, give it a name, an optional <b>brand</b> (Greek yogurt · AH is a different food from Greek yogurt · Jumbo) and an optional <b>note</b> (for example “1 egg = 50 g”), and copy only four values per 100 g from the package: <b>energy (kcal), protein, carbs and fat (total)</b>. It is saved in My foods for good — edit or delete it any time in Profile.</li>'+
    '<li><b>Shared foods.</b> Your foods stay on your phone. Shared foods are published by Ali. Foods you register are private — nobody else sees them. Only Ali publishes foods into “Shared by Ali”, and everyone using the app can add those to their day.</li>'+
    '<li><b>Log your weight</b> once a day in Progress — that is the only thing you register besides your food. No activity, steps or sleep to log.</li>'+
    '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating — also from your own manual target. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself, and you can turn auto-adjust off in Profile.</li>'+
@@ -2727,10 +2770,12 @@ document.addEventListener("click",function(ev){
         return foodKey(x.name,x.brand)===foodKey(sf.name,sf.brand);});
       if(exists){toast("Already in my foods");break;}
       state.customFoods=state.customFoods||[];
-      state.customFoods.push({id:"custom-"+Date.now()+"-"+
+      var savedFood={id:"custom-"+Date.now()+"-"+
         Math.floor(Math.random()*1000000000),
         name:sf.name,brand:cleanBrand(sf.brand),
-        k:sf.k,p:sf.p,c:sf.c,f:sf.f});
+        k:sf.k,p:sf.p,c:sf.c,f:sf.f};
+      var sfNote=cleanNote(sf.note);if(sfNote)savedFood.note=sfNote;
+      state.customFoods.push(savedFood);
       save();
       showModal(amountHTML());
       toast("Saved to my foods: "+foodDisplayName(sf));
@@ -2784,6 +2829,7 @@ document.addEventListener("click",function(ev){
       }
       /* edit grams with the entry's own snapshot values */
       var efood={id:en.foodId,name:en.name,brand:cleanBrand(en.brand),
+        note:entryNote(en),
         k:en.per100.k,p:en.per100.p,c:en.per100.c,f:en.per100.f,serve:null};
       ui.picker=null;
       ui.amount={food:efood,grams:en.grams,entryId:en.id};
