@@ -296,6 +296,11 @@ details summary{min-height:52px;display:flex;align-items:center;font-weight:800;
 .profile-actions{display:flex;flex-direction:column;gap:12px;margin-top:18px}
 .profile-actions .btn{width:100%;min-height:60px}
 .histrow{width:100%;min-height:60px;margin-bottom:12px;justify-content:space-between;text-align:left}
+.sharedtag{display:inline-block;margin-left:8px;padding:2px 9px;border:1px solid var(--line);
+  border-radius:999px;color:var(--muted);font-size:12px;font-weight:700;vertical-align:2px;white-space:nowrap}
+.publishrow{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.published-ok{color:var(--green);font-weight:800;font-size:15px}
+.shared-note{color:var(--muted);font-size:14px;margin:2px 0 8px}
 </style>
 </head>
 <body>
@@ -307,10 +312,15 @@ details summary{min-height:52px;display:flex;align-items:center;font-weight:800;
 <script>
 "use strict";
 /* Food Log by Ali — free food log. One self-contained file.
-   All data stays in localStorage on this phone. No account, no server.
+   Your log, weight and your own foods stay in localStorage on this phone.
+   "Shared by Ali" foods are fetched read-only for everyone; only Ali can
+   publish them, with a code stored only on his phone (never in a backup).
    You add what you ate; the scales show % of your daily targets. */
 var LS_KEY = "dietBuilderByAli.v1";
-var VERSION = "27 Dec 2026 · Food Log by Ali · Foods + weight";
+var LS_SHARED_CACHE = "foodLogByAli.sharedFoods.v1";
+var LS_ADMIN_CODE = "foodLogByAli.adminCode.v1";
+var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
+var VERSION = "27 Dec 2026 · Food Log by Ali · Shared foods";
 
 /* ---------- state ---------- */
 function emptyState(){return{profile:null,targets:null,targetHistory:[],days:{},customFoods:[],
@@ -318,7 +328,7 @@ function emptyState(){return{profile:null,targets:null,targetHistory:[],days:{},
 var state=loadState();
 var ui={tab:"today",date:todayISO(),wizStep:1,wiz:null,wizMode:null,profileMode:null,
   profileDraftVals:null,modal:null,toastTimer:null,
-  picker:null,amount:null,editingCustomId:null,customReturn:false};
+  picker:null,amount:null,editingCustomId:null,customReturn:false,publishing:null};
 
 function loadState(){
   try{var raw=localStorage.getItem(LS_KEY);if(!raw)return emptyState();
@@ -441,9 +451,14 @@ function sanitizeCustomFoods(list){
     if(!/^custom-[A-Za-z0-9-]{1,60}$/.test(String(cf.id||"")))return;
     if(seen[cf.id])return;seen[cf.id]=true;
     function num(v,max){var n=+v;return isNaN(n)?0:clamp(n,0,max);}
-    out.push({id:cf.id,name:String(cf.name||"My food").slice(0,80),
+    var item={id:cf.id,name:String(cf.name||"My food").slice(0,80),
       brand:cleanBrand(cf.brand),
-      k:num(cf.k,950),p:num(cf.p,100),c:num(cf.c,100),f:num(cf.f,100)});
+      k:num(cf.k,950),p:num(cf.p,100),c:num(cf.c,100),f:num(cf.f,100)};
+    /* link to the shared copy Ali published (not a secret; publishing
+       still needs his code, which is never stored in state or backups) */
+    if(/^[A-Za-z0-9_-]{1,80}$/.test(String(cf.sharedId||"")))
+      item.sharedId=String(cf.sharedId);
+    out.push(item);
   });
   return out;
 }
@@ -590,7 +605,10 @@ function migrateState(s){
   var customById={};
   s.customFoods.forEach(function(cf){customById[cf.id]=cf;});
   Object.keys(s.days).forEach(function(iso){migrateDay(s.days[iso],customById);});
-  return s;
+  /* only known keys survive — an imported backup can never smuggle in
+     an admin code or a fake shared list */
+  return{profile:s.profile,targets:s.targets,targetHistory:s.targetHistory,
+    days:s.days,customFoods:s.customFoods,adjustment:s.adjustment};
 }
 function getDay(iso,create){
   var day=state.days[iso];
@@ -941,7 +959,7 @@ function saveManualTarget(pr,vals,reason){
 }
 
 
-/* ---------- food search: only foods the user added himself ---------- */
+/* ---------- food search: my foods (private) + shared by Ali ---------- */
 function allFoods(){
   return (state.customFoods||[]).map(customFoodObj);
 }
@@ -999,9 +1017,9 @@ function foodSearchScore(food,tokens){
   if(words.name.join(" ")===tokens.join(" "))total+=100;
   return total;
 }
-function searchFoods(query){
+function searchFoods(query,list){
   var tokens=normWords(query);
-  var list=allFoods();
+  list=list||allFoods();
   if(!tokens.length)return list;
   return list.map(function(f,i){
       return{food:f,score:foodSearchScore(f,tokens),i:i};})
@@ -1019,10 +1037,10 @@ function editDistance(a,b){
   return d[m][n];
 }
 /* Closest foods when nothing matches exactly — never a dead end. */
-function suggestFoods(query){
+function suggestFoods(query,list){
   var tokens=normWords(query);
   if(!tokens.length)return[];
-  var list=allFoods();
+  list=list||allFoods();
   return list.map(function(f,i){
       var words=foodWords(f),all=words.name.concat(words.alias),score=0;
       tokens.forEach(function(t){
@@ -1121,7 +1139,8 @@ function customFoodFormHTML(cf){
   var h='<h2>'+(cf.id||ui.editingCustomId?"Edit my food":"Add my food")+'</h2>'+
     '<p class="small muted">Copy the values <b>per 100 g</b> from the package. '+
     'The same food from two brands (Greek yogurt · AH and Greek yogurt · Jumbo) '+
-    'stays two separate foods. Comma or dot both work: 1,1 = 1.1.</p>';
+    'stays two separate foods. Comma or dot both work: 1,1 = 1.1. '+
+    'Your foods stay on your phone.</p>';
   h+='<label class="field"><span>Name</span><input type="text" id="cf-name" value="'+
       esc(cf.name)+'" placeholder="e.g. Greek yogurt"></label>'+
     brandFieldHTML("cf-brand",cf.brand)+
@@ -1145,6 +1164,296 @@ function updateCustomWarning(){
   var box=document.getElementById("cf-warning");if(!box)return;
   var check=validateCustomFood(readCustomForm());
   box.innerHTML=check.warning?'<div class="notice">⚠️ '+esc(check.warning)+'</div>':"";
+}
+
+/* ---------- shared foods (published by Ali only) ----------
+   Everyone can read the shared list; registering your own food never
+   uploads anything. Publishing needs Ali's admin code, kept in its own
+   localStorage key on his phone only — never in state, never in backups.
+   The shared list is cached on the phone so logging works offline. */
+var sharedState={foods:[],fetchedAt:null,loading:false,error:false,lastAttempt:0};
+function sanitizeSharedFood(raw){
+  if(!raw||typeof raw!=="object")return null;
+  var sid=String(raw.id==null?"":raw.id);
+  if(!/^[A-Za-z0-9_-]{1,80}$/.test(sid))return null;
+  var name=String(raw.name||"").replace(/[\u0000-\u001f\u007f]/g," ")
+    .replace(/\s+/g," ").trim().slice(0,80);
+  if(!name)return null;
+  function num(v,max){var n=+v;return isNaN(n)?0:clamp(n,0,max);}
+  return{id:"shared-"+sid.replace(/[^A-Za-z0-9-]/g,"-"),sharedId:sid,
+    name:name,brand:cleanBrand(raw.brand),
+    k:num(raw.kcal!=null?raw.kcal:raw.k,950),
+    p:num(raw.protein!=null?raw.protein:raw.p,100),
+    c:num(raw.carbs!=null?raw.carbs:raw.c,100),
+    f:num(raw.fat!=null?raw.fat:raw.f,100),
+    updated_at:String(raw.updated_at||"").slice(0,40),
+    shared:true,custom:false,serve:null};
+}
+function sanitizeSharedList(list){
+  if(!Array.isArray(list))return[];
+  var out=[],seen={};
+  list.forEach(function(raw){
+    var food=sanitizeSharedFood(raw);
+    if(!food||seen[food.sharedId])return;
+    seen[food.sharedId]=true;out.push(food);
+  });
+  return out;
+}
+function loadSharedCache(){
+  try{
+    var raw=localStorage.getItem(LS_SHARED_CACHE);
+    if(!raw)return;
+    var data=JSON.parse(raw);
+    sharedState.foods=sanitizeSharedList(data&&data.foods);
+    sharedState.fetchedAt=(data&&typeof data.fetchedAt==="string")?data.fetchedAt:null;
+  }catch(e){sharedState.foods=[];sharedState.fetchedAt=null;}
+}
+function saveSharedCache(){
+  try{
+    localStorage.setItem(LS_SHARED_CACHE,JSON.stringify({
+      fetchedAt:sharedState.fetchedAt,
+      foods:sharedState.foods.map(function(f){
+        return{id:f.sharedId,name:f.name,brand:f.brand,kcal:f.k,
+          protein:f.p,carbs:f.c,fat:f.f,updated_at:f.updated_at};})
+    }));
+  }catch(e){/* cache is a convenience; logging must never block on it */}
+}
+function sharedFoods(){return sharedState.foods.slice();}
+function foodKey(name,brand){
+  return String(name||"").trim().toLowerCase()+"|"+cleanBrand(brand).toLowerCase();
+}
+function sharedMatchFor(cf,list){
+  list=list||sharedState.foods;
+  if(cf.sharedId){
+    var byId=list.filter(function(f){return f.sharedId===String(cf.sharedId);})[0];
+    if(byId)return byId;
+  }
+  var key=foodKey(cf.name,cf.brand);
+  return list.filter(function(f){return foodKey(f.name,f.brand)===key;})[0]||null;
+}
+function sameValues(cf,shared){
+  return Math.abs(numOr(cf.k)-shared.k)<0.001&&
+    Math.abs(numOr(cf.p)-shared.p)<0.001&&
+    Math.abs(numOr(cf.c)-shared.c)<0.001&&
+    Math.abs(numOr(cf.f)-shared.f)<0.001;
+}
+function adminCode(){
+  try{return String(localStorage.getItem(LS_ADMIN_CODE)||"").trim();}
+  catch(e){return "";}
+}
+function setAdminCode(code){
+  try{
+    if(code)localStorage.setItem(LS_ADMIN_CODE,code);
+    else localStorage.removeItem(LS_ADMIN_CODE);
+  }catch(e){}
+}
+function refreshSharedUI(){
+  var list=document.getElementById("food-list");
+  if(list&&ui.picker&&!ui.amount)list.innerHTML=foodListHTML();
+  var mine=document.getElementById("my-foods-list");
+  if(mine)mine.innerHTML=myFoodsListHTML();
+  var pub=document.getElementById("publish-area");
+  if(pub)pub.innerHTML=publishAreaHTML();
+}
+/* Fetch on app open and when Add food opens (throttled). A failed fetch
+   keeps the cached list and never blocks logging or shows an error. */
+function fetchSharedFoods(force){
+  if(typeof fetch!=="function")return Promise.resolve(false);
+  var now=Date.now();
+  if(sharedState.loading)return Promise.resolve(false);
+  if(!force&&now-sharedState.lastAttempt<60000)return Promise.resolve(false);
+  sharedState.lastAttempt=now;
+  sharedState.loading=true;
+  return fetch(SHARED_API,{method:"GET",headers:{"Accept":"application/json"}})
+    .then(function(res){
+      if(!res.ok)throw new Error("shared fetch "+res.status);
+      return res.json();
+    })
+    .then(function(data){
+      sharedState.foods=sanitizeSharedList(data&&data.foods);
+      sharedState.fetchedAt=new Date().toISOString();
+      sharedState.error=false;
+      saveSharedCache();
+      return true;
+    })
+    .catch(function(){
+      sharedState.error=true; /* offline: keep showing the cached list */
+      return false;
+    })
+    .then(function(ok){
+      sharedState.loading=false;
+      refreshSharedUI();
+      return ok;
+    });
+}
+function sharedNoteHTML(){
+  if(sharedState.error&&sharedState.foods.length&&sharedState.fetchedAt){
+    var when=new Date(sharedState.fetchedAt);
+    var label=isNaN(when.getTime())?"":when.toLocaleDateString("en-GB",
+      {day:"numeric",month:"short"})+" "+
+      when.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});
+    return '<p class="shared-note">Updated '+esc(label)+
+      ' — showing the saved list.</p>';
+  }
+  if(sharedState.error&&!sharedState.foods.length)
+    return '<p class="shared-note">Shared foods could not load. Your foods still work.</p>';
+  if(sharedState.loading&&!sharedState.foods.length)
+    return '<p class="shared-note">Loading shared foods…</p>';
+  return "";
+}
+function publishPayload(cf){
+  return{name:String(cf.name||"").trim(),brand:cleanBrand(cf.brand),
+    kcal:numOr(cf.k),protein:numOr(cf.p),carbs:numOr(cf.c),fat:numOr(cf.f)};
+}
+function publishRequest(method,sharedId,cf){
+  var url=SHARED_API+(sharedId?"/"+encodeURIComponent(sharedId):"");
+  var opts={method:method,headers:{"Content-Type":"application/json",
+    "x-admin-code":adminCode()}};
+  if(cf)opts.body=JSON.stringify(publishPayload(cf));
+  return fetch(url,opts).then(function(res){
+    return res.json().catch(function(){return null;}).then(function(data){
+      return{status:res.status,ok:res.ok,data:data};
+    });
+  });
+}
+function wrongCodeModal(){
+  showModal('<h2>Wrong admin code</h2>'+
+    '<p>Nothing was published. Check the code and try again.</p>'+
+    '<div class="sheet-actions">'+
+    '<button class="btn primary" data-action="open-admin-code">Enter code again</button>'+
+    '<button class="btn" data-action="modal-close">Close</button></div>');
+}
+function notePublished(cf,result,working){
+  var data=result&&result.data;
+  var raw=data&&(data.food||data);
+  var food=raw?sanitizeSharedFood(raw):null;
+  if(food){
+    cf.sharedId=food.sharedId;
+    var i=working.findIndex(function(f){return f.sharedId===food.sharedId;});
+    if(i>=0)working[i]=food;else working.push(food);
+  }else{
+    /* no food in the reply: remember the payload so a duplicate in
+       "publish all" still updates instead of creating a second copy */
+    var match=sharedMatchFor(cf,working);
+    var entry={id:"shared-pending",sharedId:cf.sharedId||"pending-"+cf.id,
+      name:cf.name,brand:cleanBrand(cf.brand),k:numOr(cf.k),p:numOr(cf.p),
+      c:numOr(cf.c),f:numOr(cf.f),shared:true,custom:false,serve:null};
+    if(match)working[working.indexOf(match)]=entry;else working.push(entry);
+  }
+}
+/* Publish or update one of Ali's foods. Resolves to
+   "published" | "updated" | "skipped" | "wrong-code" | "failed". */
+function publishOne(cf,working){
+  var match=sharedMatchFor(cf,working);
+  if(match&&sameValues(cf,match)){
+    if(match.sharedId.indexOf("pending-")!==0)cf.sharedId=match.sharedId;
+    return Promise.resolve("skipped");
+  }
+  var method=match?"PUT":"POST";
+  var targetId=match?match.sharedId:null;
+  return publishRequest(method,targetId,cf).then(function(result){
+    if(result.status===404&&method==="PUT"){
+      return publishRequest("POST",null,cf).then(function(retry){
+        return finishPublish(cf,retry,working,false);
+      });
+    }
+    return finishPublish(cf,result,working,!!match);
+  }).catch(function(){return "failed";});
+}
+function finishPublish(cf,result,working,wasUpdate){
+  if(result.status===401||result.status===403)return "wrong-code";
+  if(!result.ok)return "failed";
+  notePublished(cf,result,working);
+  save();
+  return wasUpdate?"updated":"published";
+}
+function publishFood(cfId){
+  var cf=(state.customFoods||[]).filter(function(x){return x.id===cfId;})[0];
+  if(!cf||!adminCode()||ui.publishing)return;
+  ui.publishing=cfId;refreshSharedUI();
+  publishOne(cf,sharedState.foods.slice()).then(function(outcome){
+    ui.publishing=null;
+    if(outcome==="wrong-code"){refreshSharedUI();wrongCodeModal();return;}
+    if(outcome==="failed"){
+      refreshSharedUI();
+      toast("Could not publish — check internet and try again");
+      return;
+    }
+    fetchSharedFoods(true).then(function(){
+      refreshSharedUI();
+      toast(outcome==="skipped"?"Already published ✓":
+        (outcome==="updated"?"Updated for everyone ✓":"Published for everyone ✓"));
+    });
+  });
+}
+function publishAllFoods(){
+  var cfs=state.customFoods||[];
+  if(!cfs.length||!adminCode()||ui.publishing)return;
+  ui.publishing="all";refreshSharedUI();
+  var working=sharedState.foods.slice();
+  var counts={published:0,updated:0,skipped:0,failed:0};
+  var chain=Promise.resolve(null);
+  cfs.forEach(function(cf){
+    chain=chain.then(function(stop){
+      if(stop)return stop;
+      return publishOne(cf,working).then(function(outcome){
+        if(outcome==="wrong-code")return "wrong-code";
+        counts[outcome]=(counts[outcome]||0)+1;
+        return null;
+      });
+    });
+  });
+  chain.then(function(stop){
+    ui.publishing=null;
+    if(stop==="wrong-code"){refreshSharedUI();wrongCodeModal();return;}
+    fetchSharedFoods(true).then(function(){
+      refreshSharedUI();
+      var parts=[];
+      if(counts.published)parts.push(counts.published+" published");
+      if(counts.updated)parts.push(counts.updated+" updated");
+      if(counts.skipped)parts.push(counts.skipped+" already published");
+      if(counts.failed)parts.push(counts.failed+" failed — try again");
+      toast(parts.length?parts.join(" · "):"Nothing to publish");
+    });
+  });
+}
+function unpublishFood(cfId){
+  var cf=(state.customFoods||[]).filter(function(x){return x.id===cfId;})[0];
+  if(!cf||!adminCode()||ui.publishing)return;
+  var match=sharedMatchFor(cf);
+  if(!match)return;
+  ui.publishing=cfId;refreshSharedUI();
+  publishRequest("DELETE",match.sharedId,null).then(function(result){
+    ui.publishing=null;
+    if(result.status===401||result.status===403){
+      refreshSharedUI();wrongCodeModal();return;
+    }
+    if(!result.ok&&result.status!==404){
+      refreshSharedUI();
+      toast("Could not unpublish — check internet and try again");
+      return;
+    }
+    delete cf.sharedId;save();
+    fetchSharedFoods(true).then(function(){
+      refreshSharedUI();
+      toast("Unpublished — your copy stays in My foods");
+    });
+  }).catch(function(){
+    ui.publishing=null;refreshSharedUI();
+    toast("Could not unpublish — check internet and try again");
+  });
+}
+function adminCodeModalHTML(){
+  return '<h2>Publish shared foods (Ali)</h2>'+
+    '<p class="muted">Only Ali can publish shared foods. Enter the admin code '+
+    'once — it is stored only on this phone and never in a backup.</p>'+
+    '<label class="field"><span>Admin code</span>'+
+    '<input type="password" id="admin-code-input" autocomplete="off" '+
+    'placeholder="Admin code"></label>'+
+    '<div id="admin-code-error"></div>'+
+    '<div class="sheet-actions">'+
+    '<button class="btn primary" data-action="save-admin-code">Save code on this phone</button>'+
+    '<button class="btn" data-action="modal-close">Cancel</button></div>';
 }
 
 /* ---------- manual target form (setup + Profile) ---------- */
@@ -1448,11 +1757,11 @@ function daySummaryText(day){
 /* ---------- add-food picker + amount screen ---------- */
 function pickerHTML(){
   var pk=ui.picker;
-  var hasFoods=(state.customFoods||[]).length>0;
+  var hasFoods=(state.customFoods||[]).length>0||sharedState.foods.length>0;
   return '<div class="spread"><h2 style="margin:0">Add food</h2>'+
     '<button class="btn small" data-action="modal-close" aria-label="Close">× Close</button></div>'+
-    (hasFoods?'<input type="search" id="food-search" class="search-big" placeholder="Search your foods or brand…" '+
-    'value="'+esc(pk.query)+'" autocomplete="off" style="margin-top:18px" aria-label="Search your foods or brand">':'')+
+    (hasFoods?'<input type="search" id="food-search" class="search-big" placeholder="Search my foods or Shared by Ali…" '+
+    'value="'+esc(pk.query)+'" autocomplete="off" style="margin-top:18px" aria-label="Search my foods or Shared by Ali">':'')+
     '<div class="foodlist" id="food-list">'+foodListHTML()+'</div>'+
     '<div class="sheet-actions">'+
     '<button class="btn '+(hasFoods?'':'primary big')+'" data-action="open-custom-form">+ Add my food</button></div>';
@@ -1461,25 +1770,34 @@ function foodRowHTML(food,recents){
   var r=recents?recents[food.id]:null;
   return '<button class="foodrow" data-action="pick-food" data-food="'+esc(food.id)+'">'+
     '<span class="fmain"><span class="fname">'+esc(food.name)+'</span>'+brandHTML(food.brand)+
+    (food.shared?'<span class="sharedtag">Shared</span>':'')+
     (r?'<div class="fmac">last time '+fmtGrams(r.lastGrams)+' g</div>':'')+'</span>'+
     '<span class="fkcal">'+fmt(food.k)+' kcal<span>per 100 g</span></span>'+
     '<span class="chev" style="color:var(--muted);font-size:20px">›</span></button>';
 }
 function foodListHTML(){
   var pk=ui.picker;
-  if(!(state.customFoods||[]).length)
-    return '<p class="empty-list">No foods yet. Add your first food.</p>';
+  var mine=allFoods(),shared=sharedFoods();
   var recents={};
   recentFoods().forEach(function(r){recents[r.food.id]=r;});
   if(normWords(pk.query).length){
-    var list=searchFoods(pk.query);
-    if(!list.length){
-      var sugg=suggestFoods(pk.query);
-      return '<p class="muted" style="padding:14px 2px 6px">No match in your foods for “'+
-        esc(pk.query.trim())+'”.'+(sugg.length?" Closest of your foods:":" Add it as your own food below.")+'</p>'+
-        sugg.map(function(f){return foodRowHTML(f,recents);}).join("");
+    var myHits=searchFoods(pk.query,mine);
+    var sharedHits=searchFoods(pk.query,shared);
+    if(!myHits.length&&!sharedHits.length){
+      var sugg=suggestFoods(pk.query,mine.concat(shared));
+      return '<p class="muted" style="padding:14px 2px 6px">No match for “'+
+        esc(pk.query.trim())+'”.'+(sugg.length?" Closest foods:":" Add it as your own food below.")+'</p>'+
+        sugg.map(function(f){return foodRowHTML(f,recents);}).join("")+
+        sharedNoteHTML();
     }
-    return list.map(function(food){return foodRowHTML(food,recents);}).join("");
+    var h="";
+    if(myHits.length)
+      h+='<h3 style="margin:18px 0 4px">My foods</h3>'+
+        myHits.map(function(f){return foodRowHTML(f,recents);}).join("");
+    if(sharedHits.length)
+      h+='<h3 style="margin:18px 0 4px">Shared by Ali</h3>'+sharedNoteHTML()+
+        sharedHits.map(function(f){return foodRowHTML(f,null);}).join("");
+    return h;
   }
   var rec=recentFoods().slice(0,6);
   var h="";
@@ -1487,7 +1805,12 @@ function foodListHTML(){
     h+='<h3 style="margin:8px 0 4px">Recent</h3>'+
       rec.map(function(r){return foodRowHTML(r.food,recents);}).join("");
   h+='<h3 style="margin:18px 0 4px">My foods</h3>'+
-    searchFoods("").map(function(f){return foodRowHTML(f,null);}).join("");
+    (mine.length?mine.map(function(f){return foodRowHTML(f,null);}).join("")
+      :'<p class="empty-list">No foods yet. Add your first food.</p>');
+  h+='<h3 style="margin:18px 0 4px">Shared by Ali</h3>'+sharedNoteHTML()+
+    (shared.length?shared.map(function(f){return foodRowHTML(f,null);}).join("")
+      :(sharedState.loading||sharedState.error?""
+        :'<p class="empty-list">No shared foods yet.</p>'));
   return h;
 }
 var AMOUNT_MAX=500;
@@ -1500,7 +1823,8 @@ function amountHTML(){
   var sliderVal=amountSliderValue(a.grams);
   var h='<div class="spread"><button class="btn small" data-action="amount-back">‹ '+
     (editing?"Cancel":"Back")+'</button></div>'+
-    '<h2 class="amount-name">'+esc(food.name)+brandHTML(food.brand)+'</h2>'+
+    '<h2 class="amount-name">'+esc(food.name)+brandHTML(food.brand)+
+    (food.shared?'<span class="sharedtag">Shared</span>':'')+'</h2>'+
     '<p class="muted" style="margin:8px 0 0">per 100 g: '+fmt(food.k)+' kcal · P '+food.p+' · C '+food.c+' · F '+food.f+'</p>'+
     '<div class="presets">'+presets.map(function(s){
       return '<button data-action="preset" data-grams="'+s[1]+'" class="'+
@@ -1519,7 +1843,14 @@ function amountHTML(){
     '<p class="amount-hint" id="amount-hint"'+(a.grams>0?' hidden':'')+'>Choose more than 0 g first.</p>'+
     '<button class="btn primary big" id="amount-confirm" data-action="amount-confirm" style="margin-top:22px"'+
     (a.grams>0?'':' disabled')+'>'+
-    (editing?"Save":"Add")+'</button>';
+    (editing?"Save":(ui.date===todayISO()?"Add to today":"Add to "+prettyDate(ui.date)))+'</button>';
+  if(food.shared&&!editing){
+    var already=(state.customFoods||[]).some(function(cf){
+      return foodKey(cf.name,cf.brand)===foodKey(food.name,food.brand);});
+    h+=already
+      ?'<p class="shared-note" style="text-align:center;margin-top:14px">Saved in my foods ✓</p>'
+      :'<button class="quiet-btn" data-action="save-shared-to-my">Save to my foods</button>';
+  }
   return h;
 }
 function amountPreviewHTML(){
@@ -1796,6 +2127,53 @@ function progressHTML(){
   return h;
 }
 
+function publishControlsHTML(cf){
+  if(!adminCode())return ""; /* no code on this phone: no publish UI */
+  var match=sharedMatchFor(cf);
+  var busy=!!ui.publishing;
+  var h='<div class="publishrow">';
+  if(match&&sameValues(cf,match))
+    h+='<span class="published-ok">Published ✓</span>';
+  else
+    h+='<button class="btn small" data-action="publish-food" data-id="'+esc(cf.id)+'"'+
+      (busy?" disabled":"")+'>'+
+      (ui.publishing===cf.id||ui.publishing==="all"?"Publishing…":
+        (match?"Update shared":"Publish"))+'</button>';
+  if(match)
+    h+='<button class="btn small danger" data-action="unpublish-food" data-id="'+
+      esc(cf.id)+'"'+(busy?" disabled":"")+'>Unpublish</button>';
+  return h+'</div>';
+}
+function myFoodsListHTML(){
+  var cfs=state.customFoods||[];
+  if(!cfs.length)return '<p class="muted">No foods yet. Add your first food.</p>';
+  return cfs.map(function(cf){
+    return '<div style="padding:16px 0;border-bottom:1px solid var(--line)">'+
+      '<strong>'+esc(cf.name)+'</strong>'+brandHTML(cf.brand)+
+      '<div class="small muted" style="margin:4px 0 12px">per 100 g: '+fmt(numOr(cf.k))+
+      ' kcal · P '+numOr(cf.p)+' · C '+numOr(cf.c)+' · F '+numOr(cf.f)+'</div>'+
+      '<span class="row"><button class="btn small" data-action="edit-custom" data-id="'+
+      esc(cf.id)+'">Edit</button>'+
+      '<button class="btn small danger" data-action="delete-custom" data-id="'+
+      esc(cf.id)+'">Delete</button></span>'+
+      publishControlsHTML(cf)+'</div>';
+  }).join("");
+}
+function publishAreaHTML(){
+  if(!adminCode())
+    return '<button class="quiet-btn" data-action="open-admin-code" '+
+      'style="text-align:left;padding-left:0">Publish shared foods (Ali) ›</button>';
+  var hasFoods=(state.customFoods||[]).length>0;
+  return '<p class="muted" style="margin-top:0">Publishing is on for this phone. '+
+    'Use Publish / Update / Unpublish under each of your foods above, '+
+    'or publish them all at once.</p>'+
+    '<div class="profile-actions">'+
+    '<button class="btn primary" data-action="publish-all"'+
+    (hasFoods&&!ui.publishing?"":" disabled")+'>'+
+    (ui.publishing==="all"?"Publishing…":"Publish all my foods")+'</button></div>'+
+    '<button class="quiet-btn" data-action="remove-admin-code" '+
+    'style="color:#ff8a7d">Remove code from this phone</button>';
+}
 function profileHTML(){
   if(!state.profile)return wizardHTML();
   var pr=state.profile,t=state.targets;
@@ -1834,20 +2212,16 @@ function profileHTML(){
     '<p class="small muted">May propose ±150 kcal from your weight trend. '+
     'Nothing changes without your tap.</p></section>';
   h+='<section class="card"><h2>My foods</h2>'+
-    '<p class="muted">Foods you added yourself, per 100 g. Search finds them by name or brand.</p>';
-  var cfs=state.customFoods||[];
-  if(cfs.length){
-    cfs.forEach(function(cf){
-      h+='<div style="padding:16px 0;border-bottom:1px solid var(--line)">'+
-        '<strong>'+esc(cf.name)+'</strong>'+brandHTML(cf.brand)+
-        '<div class="small muted" style="margin:4px 0 12px">per 100 g: '+fmt(numOr(cf.k))+' kcal · P '+numOr(cf.p)+' · C '+numOr(cf.c)+' · F '+numOr(cf.f)+'</div>'+
-        '<span class="row"><button class="btn small" data-action="edit-custom" data-id="'+esc(cf.id)+'">Edit</button>'+
-        '<button class="btn small danger" data-action="delete-custom" data-id="'+esc(cf.id)+'">Delete</button></span></div>';
-    });
-  }else h+='<p class="muted">No foods yet. Add your first food.</p>';
-  h+='<div class="profile-actions"><button class="btn primary" data-action="open-custom-form">+ Add my food</button></div></section>';
+    '<p class="muted">Foods you added yourself, per 100 g. '+
+    'Your foods stay on your phone. Shared foods are published by Ali.</p>'+
+    '<div id="my-foods-list">'+myFoodsListHTML()+'</div>'+
+    '<div class="profile-actions"><button class="btn primary" data-action="open-custom-form">+ Add my food</button></div></section>';
+  h+='<section class="card"><h2>Shared by Ali</h2>'+
+    '<p class="muted">Shared foods appear for everyone in Add food. '+
+    'Only Ali can publish them.</p>'+
+    '<div id="publish-area">'+publishAreaHTML()+'</div></section>';
   h+='<section class="card"><h2>Backup</h2>'+
-    '<p class="muted">Everything is saved only on this phone. Export a backup before changing phones.</p>'+
+    '<p class="muted">Your log, weight and my foods are saved only on this phone. Export a backup before changing phones.</p>'+
     '<div class="profile-actions">'+
     '<button class="btn" data-action="export">Export backup</button>'+
     '<label class="btn" for="import-file" style="cursor:pointer">Import backup</label>'+
@@ -1856,7 +2230,7 @@ function profileHTML(){
     '<button class="quiet-btn" data-action="reset-1" style="color:#ff8a7d">Reset all data</button></section>';
   h+='<section class="card"><h2>Help</h2>'+
     '<div class="profile-actions"><button class="btn" data-action="goto-help">How Food Log works</button></div></section>';
-  h+='<div class="footer">Version 27 Dec 2026 · Food Log by Ali · Comma numbers<br>@ali.science.fitness</div>';
+  h+='<div class="footer">Version '+VERSION+'<br>@ali.science.fitness</div>';
   return h;
 }
 function helpHTML(){
@@ -1864,10 +2238,11 @@ function helpHTML(){
    '<section class="card"><h2>How Food Log works</h2>'+
    '<ol class="steps">'+
    '<li><b>Set up once — two options.</b> <b>🎯 I know my target:</b> enter your daily calories yourself (protein/carbs/fat optional — the app proposes a split you can change). Or <b>🧮 Calculate for me:</b> enter age, height, weight, activity, training and goal (only to calculate the target — you never log activity daily), and the app calculates your daily calories, protein, carbs and fat — showing every step. Switch any time in Profile with “Edit my target” / “Recalculate for me”; your log and foods stay.</li>'+
-   '<li><b>Add what you eat.</b> Tap the big “＋ Add food” button and choose from your own foods — Recent shows what you ate last, or search by name or brand (“AH” and “ah yogurt” both find Greek yogurt · AH). Then slide the orange line to your grams (0–500 g, or type more). Before you confirm, you see the energy, protein, carbs and fat, and what % of your day this food adds.</li>'+
+   '<li><b>Add what you eat.</b> Tap the big “＋ Add food” button and choose from <b>My foods</b> or <b>Shared by Ali</b> — Recent shows what you ate last, or search by name or brand (“AH” and “ah yogurt” both find Greek yogurt · AH). Then slide the orange line to your grams (0–500 g, or type more). Before you confirm, you see the energy, protein, carbs and fat, and what % of your day this food adds. On a shared food you can also tap “Save to my foods” to keep your own copy.</li>'+
    '<li><b>Read the scales.</b> The big card at the top shows your calories and % of target; below it, protein, carbs and fat. Protein turns green near 100%; calories and fat warn red over 100%.</li>'+
    '<li><b>Fix anything.</b> Tap an entry to change grams with the slider, duplicate or delete it. “Copy yesterday’s food” repeats all of yesterday’s foods in one tap. There are no separate meals — just one list for the day, in the order you added.</li>'+
-   '<li><b>Add your foods yourself.</b> There are no foods in the app by default — every food is one you added. Tap “＋ Add my food”, give it a name and an optional <b>brand</b> (Greek yogurt · AH is a different food from Greek yogurt · Jumbo), and copy only four values per 100 g from the package: <b>energy (kcal), protein, carbs and fat (total)</b>. It is saved in My foods for good — edit or delete it any time in Profile.</li>'+
+   '<li><b>Add your foods yourself.</b> My foods starts empty — every food there is one you added. Tap “＋ Add my food”, give it a name and an optional <b>brand</b> (Greek yogurt · AH is a different food from Greek yogurt · Jumbo), and copy only four values per 100 g from the package: <b>energy (kcal), protein, carbs and fat (total)</b>. It is saved in My foods for good — edit or delete it any time in Profile.</li>'+
+   '<li><b>Shared foods.</b> Your foods stay on your phone. Shared foods are published by Ali. Foods you register are private — nobody else sees them. Only Ali publishes foods into “Shared by Ali”, and everyone using the app can add those to their day.</li>'+
    '<li><b>Log your weight</b> once a day in Progress — that is the only thing you register besides your food. No activity, steps or sleep to log.</li>'+
    '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating — also from your own manual target. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself, and you can turn auto-adjust off in Profile.</li>'+
    '</ol>'+
@@ -1877,8 +2252,9 @@ function helpHTML(){
   h+='<section class="card"><h2>📱 Put it on your home screen</h2>'+
    '<p><b>iPhone (Safari):</b> tap Share → “Add to Home Screen” → Add.</p>'+
    '<p><b>Android (Chrome):</b> tap the ⋮ menu → “Install app” or “Add to Home screen”.</p>'+
-   '<p class="small muted">After the first load it works offline. Each person gets their own empty copy — '+
-   'share the app link with friends and their data stays on their phone, yours stays on yours:<br>'+
+   '<p class="small muted">After the first load it works offline, including the saved shared list. '+
+   'Share the app link with friends — their log, weight and my foods stay on their phone, '+
+   'yours stay on yours, and everyone sees the same Shared by Ali foods:<br>'+
    '<a href="https://ali-bozorgmehr.github.io/food-log/" target="_blank" rel="noopener">ali-bozorgmehr.github.io/food-log</a></p>'+
    (state.profile?'<div class="row"><button class="btn" data-action="copy-summary">📋 Copy day summary</button></div>':'')+
    '</section>';
@@ -2147,13 +2523,16 @@ document.addEventListener("click",function(ev){
       ui.picker={query:""};
       ui.amount=null;
       showModal(pickerHTML());
+      fetchSharedFoods(false); /* throttled; cached list shows meanwhile */
       var search=document.getElementById("food-search");
       if(search)search.focus();
       break;}
     case "pick-food":{
       var cf=(state.customFoods||[]).filter(function(x){return x.id===el.dataset.food;})[0];
-      if(!cf)break;
-      var food=customFoodObj(cf);
+      var sharedPick=cf?null:sharedState.foods.filter(function(x){
+        return x.id===el.dataset.food;})[0];
+      if(!cf&&!sharedPick)break;
+      var food=cf?customFoodObj(cf):sharedPick;
       var last=null;
       recentFoods().forEach(function(r){if(r.food.id===food.id)last=r;});
       var startGrams=last?last.lastGrams:
@@ -2190,6 +2569,58 @@ document.addEventListener("click",function(ev){
         toast("Added "+foodDisplayName(amt.food)+" "+fmtGrams(amt.grams)+" g · "+fmt(m.kcal)+" kcal");
       }
       save();closeModal();render();break;}
+    case "save-shared-to-my":{
+      if(!ui.amount||!ui.amount.food.shared)break;
+      var sf=ui.amount.food;
+      var exists=(state.customFoods||[]).some(function(x){
+        return foodKey(x.name,x.brand)===foodKey(sf.name,sf.brand);});
+      if(exists){toast("Already in my foods");break;}
+      state.customFoods=state.customFoods||[];
+      state.customFoods.push({id:"custom-"+Date.now()+"-"+
+        Math.floor(Math.random()*1000000000),
+        name:sf.name,brand:cleanBrand(sf.brand),
+        k:sf.k,p:sf.p,c:sf.c,f:sf.f});
+      save();
+      showModal(amountHTML());
+      toast("Saved to my foods: "+foodDisplayName(sf));
+      break;}
+    case "open-admin-code":
+      showModal(adminCodeModalHTML());
+      var codeInput=document.getElementById("admin-code-input");
+      if(codeInput)codeInput.focus();
+      break;
+    case "save-admin-code":{
+      var codeEl=document.getElementById("admin-code-input");
+      var code=codeEl?codeEl.value.trim():"";
+      if(!code){
+        var codeErr=document.getElementById("admin-code-error");
+        if(codeErr)codeErr.innerHTML='<div class="notice bad">Enter the admin code first.</div>';
+        break;
+      }
+      setAdminCode(code);
+      closeModal();ui.tab="profile";render();
+      fetchSharedFoods(false);
+      toast("Code saved on this phone — publish buttons are in My foods");
+      break;}
+    case "remove-admin-code":
+      setAdminCode("");
+      render();
+      toast("Code removed from this phone");
+      break;
+    case "publish-food":publishFood(el.dataset.id);break;
+    case "publish-all":publishAllFoods();break;
+    case "unpublish-food":{
+      var ucf=(state.customFoods||[]).filter(function(x){return x.id===el.dataset.id;})[0];
+      if(!ucf)break;
+      showModal('<h2>Unpublish “'+esc(displayName(ucf.name,ucf.brand))+'”?</h2>'+
+        '<p>Other people will no longer see it in Shared by Ali. '+
+        'Your copy stays in My foods.</p>'+
+        '<div class="row"><button class="btn danger" data-action="unpublish-confirm" data-id="'+
+        esc(ucf.id)+'">Yes, unpublish</button>'+
+        '<button class="btn" data-action="modal-close">Cancel</button></div>');
+      break;}
+    case "unpublish-confirm":
+      closeModal();render();unpublishFood(el.dataset.id);break;
     case "edit-entry":{
       day=currentDay();
       var en=day.entries.filter(function(e){return e.id===el.dataset.id;})[0];
@@ -2375,8 +2806,12 @@ document.addEventListener("click",function(ev){
         '<button class="btn" data-action="modal-close">Keep my data</button></div>');break;
     case "reset-confirm":
       state=emptyState();save();closeModal();
+      setAdminCode("");
+      try{localStorage.removeItem(LS_SHARED_CACHE);}catch(e){}
+      sharedState.foods=[];sharedState.fetchedAt=null;sharedState.error=false;
       ui.tab="today";ui.date=todayISO();ui.wiz=null;ui.wizMode=null;
       ui.wizStep=1;ui.profileMode=null;render();
+      fetchSharedFoods(true);
       toast("All data deleted");break;
     case "modal-close":closeModal();break;
     case "modal-back":closeModal();break;
@@ -2400,8 +2835,10 @@ function editTotalsHTML(en){
     '<button class="btn danger" data-action="totals-delete" data-id="'+esc(en.id)+'">Delete</button></div>';
 }
 
+loadSharedCache();
 evaluateAdjustment(false);
 render();
+fetchSharedFoods(false); /* fresh shared list; cached one already shows */
 </script>
 </body>
 </html>
