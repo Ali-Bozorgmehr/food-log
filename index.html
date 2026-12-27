@@ -310,7 +310,7 @@ details summary{min-height:52px;display:flex;align-items:center;font-weight:800;
    All data stays in localStorage on this phone. No account, no server.
    You add what you ate; the scales show % of your daily targets. */
 var LS_KEY = "dietBuilderByAli.v1";
-var VERSION = "27 Dec 2026 · Food Log by Ali · My foods only";
+var VERSION = "27 Dec 2026 · Food Log by Ali · Foods + weight";
 
 /* ---------- state ---------- */
 function emptyState(){return{profile:null,targets:null,targetHistory:[],days:{},customFoods:[],
@@ -397,9 +397,7 @@ function eatenMacros(day){
 function dayHasLog(day){
   if(!day)return false;
   if(day.weight!==""&&day.weight!=null)return true;
-  if(day.entries&&day.entries.length)return true;
-  var tr=day.training||{};
-  return !!(tr.done||tr.minutes||tr.notes||tr.steps||tr.sleep);
+  return !!(day.entries&&day.entries.length);
 }
 function nowTime(){var d=new Date();
   return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");}
@@ -412,8 +410,8 @@ function makeEntry(food,grams,stamp){
 }
 
 /* ---------- migration from the meal-builder version ----------
-   Same localStorage key. Profile, targets, custom foods, weight,
-   training, steps/sleep and target history load unchanged. Old meal
+   Same localStorage key. Profile, targets, custom foods, weight
+   and target history load unchanged. Old activity data is dropped. Old meal
    selections + extras become log entries with macro snapshots, and entries
    saved under breakfast/lunch/dinner/snacks flatten into the one day list
    in their stored order — totals never change. */
@@ -438,8 +436,7 @@ function customFoodObj(cf){
 function migrateDay(day,customById){
   if(!day||typeof day!=="object")return day;
   day.weight=(day.weight==null)?"":day.weight;
-  day.training=day.training||{done:false,type:"strength",minutes:"",intensity:"moderate",
-    notes:"",steps:"",sleep:""};
+  delete day.training; /* foods + daily weight only */
   if(!Array.isArray(day.entries)){
     day.entries=[];
     var sel=day.selections||{};
@@ -476,13 +473,7 @@ function sanitizeDay(day){
   function num(v,max){var n=+v;return isNaN(n)?0:clamp(n,0,max);}
   function numOrEmpty(v,max){return (v===""||v==null||isNaN(+v))?"":String(clamp(+v,0,max));}
   day.weight=numOrEmpty(day.weight,500);
-  var tr=day.training||{};
-  day.training={done:!!tr.done,
-    type:["strength","cardio","circuit","rest","other"].indexOf(tr.type)>=0?tr.type:"strength",
-    minutes:numOrEmpty(tr.minutes,1440),
-    intensity:["easy","moderate","hard"].indexOf(tr.intensity)>=0?tr.intensity:"moderate",
-    notes:String(tr.notes||"").slice(0,500),
-    steps:numOrEmpty(tr.steps,200000),sleep:numOrEmpty(tr.sleep,24)};
+  delete day.training; delete day.steps; delete day.sleep;
   if(day.target)day.target=sanitizeTargets(day.target);
   delete day.mealIds; /* old backups: meals flatten into the one day list */
   day.entries=(Array.isArray(day.entries)?day.entries:[]).filter(function(e){
@@ -588,8 +579,7 @@ function getDay(iso,create){
   if(!day){
     if(!create||!state.profile||!state.targets)return null;
     day={date:iso,
-      target:JSON.parse(JSON.stringify(state.targets)),entries:[],weight:"",
-      training:{done:false,type:"strength",minutes:"",intensity:"moderate",notes:"",steps:"",sleep:""}};
+      target:JSON.parse(JSON.stringify(state.targets)),entries:[],weight:""};
     state.days[iso]=day;save();return day;
   }
   if(!day.target&&state.targets)day.target=JSON.parse(JSON.stringify(state.targets));
@@ -693,7 +683,7 @@ function calcStepsHTML(pr,t){
     (t.weeks!=null&&t.weeks>0?'; about '+t.weeks+' weeks to '+pr.targetWeight+' kg':'')+'.</li>';
   html+='<li><b>Step 5 — Protein.</b> '+esc(t.proteinWhy)+' = <b>'+t.protein+' g</b> ('+fmt(t.protein*4)+' kcal). Protein protects muscle.</li>';
   html+='<li><b>Step 6 — Fat.</b> '+esc(t.fatWhy)+' = <b>'+t.fat+' g</b> ('+fmt(t.fat*9)+' kcal). Fat is needed for hormones and health.</li>';
-  html+='<li><b>Step 7 — Carbs get the rest.</b> ('+fmt(t.kcal)+' − '+fmt(t.protein*4)+' − '+fmt(t.fat*9)+') ÷ 4 = <b>'+t.carbs+' g</b>. Carbs fuel training.</li>';
+  html+='<li><b>Step 7 — Carbs get the rest.</b> ('+fmt(t.kcal)+' − '+fmt(t.protein*4)+' − '+fmt(t.fat*9)+') ÷ 4 = <b>'+t.carbs+' g</b>. Carbs give you energy.</li>';
   html+='</ol>';
   t.warnings.forEach(function(w){html+='<div class="notice">⚠️ '+esc(w)+'</div>';});
   html+='<p class="small muted">General guidance, not medical advice. If you are pregnant, have an eating-disorder history, diabetes, or use medication that affects weight, talk to a professional first.</p>';
@@ -846,6 +836,8 @@ function profileFormHTML(pr,prefix,part){
     h+=numHTML(prefix+"bodyfat","Body fat % <span class='hint'>(optional, if you know it)</span>",pr.bodyfat,"e.g. 20","0.1");
   }
   if(part==="activity"||part==="all"){
+    h+='<p class="small muted">Only used to calculate your calorie target. '+
+      'You do not log activity every day — only your food and your weight.</p>';
     h+=selHTML(prefix+"job","Daily activity outside training",pr.job,
       [["desk","Desk job / mostly sitting"],["feet","On my feet a lot"],["physical","Physical job"]]);
     h+=numHTML(prefix+"steps","Average steps per day",pr.steps,"e.g. 8000","100");
@@ -1234,8 +1226,8 @@ function wizardHTML(){
         'Protein, carbs and fat are optional.</div></button>'+
       '<button class="choicecard" data-action="wiz-choose" data-mode="calc">'+
         '<div class="cic">🧮</div><div class="ct">Calculate for me</div>'+
-        '<div class="cd">Enter your age, height, weight, activity, training and goal. '+
-        'The app calculates your target.</div></button>'+
+        '<div class="cd">Enter your age, height, weight, activity, training and goal — only to calculate. '+
+        'After that you log only food and daily weight.</div></button>'+
       '</div></section>';
   }
   if(ui.wizMode==="manual"){
@@ -1255,7 +1247,7 @@ function wizardHTML(){
     h+='<button class="btn primary big" data-action="wiz-next">Next →</button>'+
        '<button class="quiet-btn" data-action="wiz-choice-back">← Choose again</button>';
   }else if(step===2){
-    h+='<h3>2 · Activity &amp; training</h3>'+profileFormHTML(pr,"w-","activity");
+    h+='<h3>2 · For calculating your target</h3>'+profileFormHTML(pr,"w-","activity");
     h+='<button class="btn primary big" data-action="wiz-next">Next →</button>'+
        '<button class="quiet-btn" data-action="wiz-back">← Back</button>';
   }else if(step===3){
@@ -1368,48 +1360,42 @@ function dayFoodHTML(day){
   else if(yCount)
     h+='<button class="quiet-btn" data-action="copy-yesterday">Copy '+
       (day.date===todayISO()?"yesterday":"previous day")+"'s food ("+yCount+')</button>';
-  h+='<button class="quiet-btn" data-action="goto-progress">Log weight / training</button>';
+  h+='<button class="quiet-btn" data-action="goto-progress">'+
+    (day.weight?((day.date===todayISO()?"Weight today: ":"Weight: ")+
+      r1(+day.weight)+" kg ›"):"Log weight ›")+'</button>';
   return h+'</section>';
 }
 function weightLogHTML(day){
-  var tr=day.training;
-  return '<section class="card"><h2>Weight &amp; training</h2>'+
+  var isToday=day.date===todayISO();
+  return '<section class="card"><h2>Daily weight</h2>'+
     '<p class="muted" style="margin-top:0">'+prettyDate(day.date)+' · '+fullDate(day.date)+'</p>'+
     '<div class="row" style="margin-bottom:18px">'+
     '<button class="iconbtn" data-action="date-prev" aria-label="Previous day">‹</button>'+
     '<button class="iconbtn" data-action="date-next" aria-label="Next day">›</button>'+
-    (day.date!==todayISO()?'<button class="btn small" data-action="date-today">Go to today</button>':'')+'</div>'+
-    '<label class="field"><span>Morning weight (kg)</span><input type="number" inputmode="decimal" step="0.1" id="log-weight" value="'+esc(day.weight)+'" placeholder="e.g. 92.4"></label>'+
-    '<label class="field"><span>Training done?</span>'+
-    '<button class="toggle'+(tr.done?" on":"")+'" data-action="toggle-training">'+
-    (tr.done?"✓ Yes, done":"No / rest day")+'</button></label>'+
-    selHTML("log-ttype","Training type",tr.type,[["strength","Strength"],["cardio","Cardio"],
-      ["circuit","Circuit class"],["rest","Rest"],["other","Other"]])+
-    '<label class="field"><span>Minutes</span><input type="number" inputmode="numeric" id="log-minutes" value="'+esc(tr.minutes)+'" placeholder="e.g. 60"></label>'+
-    selHTML("log-tintensity","Intensity",tr.intensity,[["easy","Easy"],["moderate","Moderate"],["hard","Hard"]])+
-    '<div class="grid2">'+
-    '<label class="field"><span>Steps</span><input type="number" inputmode="numeric" id="log-steps" value="'+esc(tr.steps)+'" placeholder="e.g. 9000"></label>'+
-    '<label class="field"><span>Sleep (hours)</span><input type="number" inputmode="decimal" step="0.5" id="log-sleep" value="'+esc(tr.sleep)+'" placeholder="e.g. 7.5"></label>'+
-    '</div>'+
-    '<label class="field"><span>Notes <span class="hint">(optional)</span></span>'+
-    '<textarea id="log-notes" placeholder="e.g. Squat 100 kg × 5, felt strong">'+esc(tr.notes)+'</textarea></label>'+
-    '<p class="small muted">Saved automatically on this phone.</p></section>';
+    (!isToday?'<button class="btn small" data-action="date-today">Go to today</button>':'')+'</div>'+
+    '<label class="field"><span>Weight (kg)</span>'+
+    '<input type="number" inputmode="decimal" step="0.1" min="35" max="300" id="log-weight" '+
+    'value="'+esc(day.weight)+'" placeholder="e.g. 92.4" '+
+    'style="min-height:72px;font-size:32px;font-weight:900;text-align:center"></label>'+
+    '<button class="btn primary big" data-action="save-weight">'+
+    (isToday?"Log today's weight":"Save weight for "+prettyDate(day.date))+'</button>'+
+    '<p class="small muted" style="text-align:center;margin-bottom:0">'+
+    'Morning, after the toilet, before eating. Leave empty and save to remove a day.</p></section>';
 }
 function weekSummary(endISO){
-  var kcal=[],pro=[],weights=[],trainings=0;
+  var kcal=[],pro=[],weights=[];
   for(var i=6;i>=0;i--){
     var day=state.days[addDays(endISO,-i)];
     if(!day)continue;
     var e=eatenMacros(day);
     if(e.kcal>0){kcal.push(e.kcal);pro.push(e.p);}
     if(day.weight!==""&&day.weight!=null&&+day.weight>0)weights.push(+day.weight);
-    if(day.training&&day.training.done)trainings++;
   }
   function avg(a){return a.length?a.reduce(function(x,y){return x+y;},0)/a.length:null;}
   var streak=0,iso=endISO;
   while(dayHasLog(state.days[iso])){streak++;iso=addDays(iso,-1);}
   return{avgKcal:avg(kcal),avgProtein:avg(pro),avgWeight:avg(weights),
-    trainings:trainings,streak:streak,eatDays:kcal.length,weightDays:weights.length};
+    streak:streak,eatDays:kcal.length,weightDays:weights.length};
 }
 
 function todayHTML(){
@@ -1429,6 +1415,7 @@ function daySummaryText(day){
   });
   if(day.entries&&day.entries.length)lines.push("");
   function pct(v,tg){return tg>0?r0(v/tg*100):0;}
+  if(day.weight)lines.push("Weight: "+r1(+day.weight)+" kg");
   lines.push("Day total: "+fmt(e.kcal)+" kcal ("+pct(e.kcal,t.kcal)+"%) · P "+fmt(e.p)+
     " g ("+pct(e.p,t.protein)+"%) · C "+fmt(e.c)+" g ("+pct(e.c,t.carbs)+"%) · F "+
     fmt(e.f)+" g ("+pct(e.f,t.fat)+"%)");
@@ -1709,6 +1696,7 @@ function progressHTML(){
   var pr=state.profile,t=state.targets;
   var day=getDay(ui.date,true);
   var h='<h1 style="font-size:30px;margin:2px 0 20px">Progress</h1>';
+  if(day)h+=weightLogHTML(day);
   h+='<section class="card"><h2>Weight</h2>'+chartHTML(entries);
   if(entries.length){
     var first=entries[0],last=entries[entries.length-1];
@@ -1721,9 +1709,14 @@ function progressHTML(){
       '<div class="stat"><div class="sl">Change</div><div class="sv">'+(last.kg-first.kg>=0?"+":"")+r1(last.kg-first.kg)+' kg</div><div class="small muted">from '+r1(first.kg)+' kg</div></div>'+
       '<div class="stat"><div class="sl">Trend</div><div class="sv">'+(trend==null?"—":(trend>=0?"+":"")+trend.toFixed(2))+'</div><div class="small muted">kg / week</div></div>'+
       '</div>';
+    var targetW=+pr.targetWeight||0;
+    if(targetW){
+      var basis=avg7||last.kg, diff=basis-targetW;
+      h+='<p style="font-size:17px;font-weight:800;margin:18px 0 0">Target '+r1(targetW)+' kg · '+
+        (Math.abs(diff)<0.05?"reached 🎉":r1(Math.abs(diff))+" kg to go")+'</p>';
+    }
   }
   h+='</section>';
-  if(day)h+=weightLogHTML(day);
   var prop=state.adjustment.proposal;
   if(prop||pr.autoAdjust!==false){
     h+='<section class="card"><h2>Diet check</h2>'+
@@ -1750,7 +1743,7 @@ function progressHTML(){
   h+='<section class="card"><h2>Last 7 days</h2><div class="statgrid">'+
     '<div class="stat"><div class="sl">Avg eaten</div><div class="sv">'+(ws.avgKcal?fmt(ws.avgKcal):"—")+'</div><div class="small muted">kcal/day</div></div>'+
     '<div class="stat"><div class="sl">Avg protein</div><div class="sv">'+(ws.avgProtein?fmt(ws.avgProtein)+" g":"—")+'</div><div class="small muted">per day</div></div>'+
-    '<div class="stat"><div class="sl">Trainings</div><div class="sv">'+ws.trainings+'</div><div class="small muted">this week</div></div>'+
+    '<div class="stat"><div class="sl">Avg weight</div><div class="sv">'+(ws.avgWeight?r1(ws.avgWeight)+" kg":"—")+'</div><div class="small muted">'+ws.weightDays+' weigh-in'+(ws.weightDays===1?"":"s")+'</div></div>'+
     '<div class="stat"><div class="sl">Streak</div><div class="sv">'+ws.streak+'</div><div class="small muted">logged days</div></div>'+
     '</div></section>';
   var hist=Object.keys(state.days).filter(function(iso){return dayHasLog(state.days[iso]);})
@@ -1761,8 +1754,8 @@ function progressHTML(){
       var d=state.days[iso],e=eatenMacros(d);
       h+='<button class="btn histrow" data-action="goto-date" data-date="'+iso+'">'+
         '<span>'+prettyDate(iso)+' · '+parseISO(iso).toLocaleDateString("en-GB",{day:"numeric",month:"short"})+'</span>'+
-        '<span class="small muted">'+(d.weight?esc(d.weight)+" kg · ":"")+(e.kcal?fmt(e.kcal)+" kcal":"")+
-        (d.training&&d.training.done?" · training":"")+'</span></button>';
+        '<span class="small muted">'+(d.weight?r1(+d.weight)+" kg · ":"")+(e.kcal?fmt(e.kcal)+" kcal":"")+
+        '</span></button>';
     });
     h+='</section>';
   }
@@ -1839,19 +1832,19 @@ function profileHTML(){
     '<button class="quiet-btn" data-action="reset-1" style="color:#ff8a7d">Reset all data</button></section>';
   h+='<section class="card"><h2>Help</h2>'+
     '<div class="profile-actions"><button class="btn" data-action="goto-help">How Food Log works</button></div></section>';
-  h+='<div class="footer">Version 27 Dec 2026 · Food Log by Ali · My foods only<br>@ali.science.fitness</div>';
+  h+='<div class="footer">Version 27 Dec 2026 · Food Log by Ali · Foods + weight<br>@ali.science.fitness</div>';
   return h;
 }
 function helpHTML(){
   var h='<button class="quiet-btn" data-action="tab" data-tab="profile" style="text-align:left">← Profile</button>'+
    '<section class="card"><h2>How Food Log works</h2>'+
    '<ol class="steps">'+
-   '<li><b>Set up once — two options.</b> <b>🎯 I know my target:</b> enter your daily calories yourself (protein/carbs/fat optional — the app proposes a split you can change). Or <b>🧮 Calculate for me:</b> enter age, height, weight, activity, training and goal, and the app calculates your daily calories, protein, carbs and fat — showing every step. Switch any time in Profile with “Edit my target” / “Recalculate for me”; your log and foods stay.</li>'+
+   '<li><b>Set up once — two options.</b> <b>🎯 I know my target:</b> enter your daily calories yourself (protein/carbs/fat optional — the app proposes a split you can change). Or <b>🧮 Calculate for me:</b> enter age, height, weight, activity, training and goal (only to calculate the target — you never log activity daily), and the app calculates your daily calories, protein, carbs and fat — showing every step. Switch any time in Profile with “Edit my target” / “Recalculate for me”; your log and foods stay.</li>'+
    '<li><b>Add what you eat.</b> Tap the big “＋ Add food” button and choose from your own foods — Recent shows what you ate last, or search by name or brand (“AH” and “ah yogurt” both find Greek yogurt · AH). Then slide the orange line to your grams (0–500 g, or type more). Before you confirm, you see the energy, protein, carbs and fat, and what % of your day this food adds.</li>'+
    '<li><b>Read the scales.</b> The big card at the top shows your calories and % of target; below it, protein, carbs and fat. Protein turns green near 100%; calories and fat warn red over 100%.</li>'+
    '<li><b>Fix anything.</b> Tap an entry to change grams with the slider, duplicate or delete it. “Copy yesterday’s food” repeats all of yesterday’s foods in one tap. There are no separate meals — just one list for the day, in the order you added.</li>'+
    '<li><b>Add your foods yourself.</b> There are no foods in the app by default — every food is one you added. Tap “＋ Add my food”, give it a name and an optional <b>brand</b> (Greek yogurt · AH is a different food from Greek yogurt · Jumbo), and copy only four values per 100 g from the package: <b>energy (kcal), protein, carbs and fat (total)</b>. It is saved in My foods for good — edit or delete it any time in Profile.</li>'+
-   '<li><b>Log weight &amp; training</b> under today’s food, every day.</li>'+
+   '<li><b>Log your weight</b> once a day in Progress — that is the only thing you register besides your food. No activity, steps or sleep to log.</li>'+
    '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating — also from your own manual target. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself, and you can turn auto-adjust off in Profile.</li>'+
    '</ol>'+
    '<p><b>Weighing food:</b> the values you enter are per 100 g as eaten — dry and cooked are very different, so enter the food the way you weigh it. Weigh oil, peanut butter, cheese, rice and pasta for the first 2 weeks — oil is the most common hidden calorie.</p>'+
@@ -1916,15 +1909,13 @@ function handleImportFile(file){
       s=migrateState(s); /* old meal-builder backups convert the same way */
       pendingImport=s;
       var days=Object.keys(s.days).length;
-      var entries=0,weights=0,trainings=0;
+      var entries=0,weights=0;
       Object.keys(s.days).forEach(function(d){
         entries+=(s.days[d].entries||[]).length;
         if(s.days[d].weight)weights++;
-        if(s.days[d].training&&s.days[d].training.done)trainings++;
       });
       showModal('<h2>Import backup?</h2><p>This backup contains <b>'+days+' days</b>, <b>'+
-        entries+' food entries</b>, <b>'+weights+' weigh-ins</b> and <b>'+trainings+
-        ' trainings</b>'+(s.profile&&s.profile.name?' for <b>'+esc(s.profile.name)+'</b>':'')+
+        entries+' food entries</b> and <b>'+weights+' weigh-ins</b>'+(s.profile&&s.profile.name?' for <b>'+esc(s.profile.name)+'</b>':'')+
         '.</p><p class="amber"><b>It replaces everything currently in the app on this phone.</b></p>'+
         '<div class="row"><button class="btn primary" data-action="import-confirm">Yes, replace my data</button>'+
         '<button class="btn" data-action="modal-close">Cancel</button></div>');
@@ -2012,24 +2003,26 @@ document.addEventListener("change",function(ev){
     toast(el.checked?"Auto-adjust check on":"Auto-adjust off — target only changes when you edit it");
     return;
   }
-  if(!state.profile)return;
-  var day=getDay(ui.date,true);if(!day)return;
-  var tr=day.training,changed=true;
-  switch(el.id){
-    case "log-weight":day.weight=el.value;break;
-    case "log-steps":tr.steps=el.value;break;
-    case "log-sleep":tr.sleep=el.value;break;
-    case "log-ttype":tr.type=el.value;if(el.value!=="rest")tr.done=true;break;
-    case "log-minutes":tr.minutes=el.value;if(el.value)tr.done=true;break;
-    case "log-tintensity":tr.intensity=el.value;break;
-    case "log-notes":tr.notes=el.value;break;
-    default:changed=false;
-  }
-  if(changed){save();render();}
+  if(el.id!=="log-weight"||!state.profile)return;
+  saveWeightFromInput();
 });
 document.addEventListener("focusin",function(ev){
   if(ev.target.id==="amount-grams")ev.target.select();
 });
+function saveWeightFromInput(){
+  var day=getDay(ui.date,true);if(!day)return;
+  var input=document.getElementById("log-weight");
+  var raw=input?String(input.value).trim():"";
+  if(raw===""){
+    if(day.weight){day.weight="";save();render();toast("Weight removed for "+prettyDate(day.date));}
+    return;
+  }
+  var kg=parseFloat(raw.replace(",","."));
+  if(isNaN(kg)||kg<35||kg>300){toast("Enter a weight between 35 and 300 kg");render();return;}
+  day.weight=String(Math.round(kg*10)/10);
+  save();render();
+  toast("Weight saved: "+r1(kg)+" kg · "+prettyDate(day.date));
+}
 document.addEventListener("click",function(ev){
   var el=ev.target.closest("[data-action]");
   if(!el)return;
@@ -2259,8 +2252,7 @@ document.addEventListener("click",function(ev){
     case "copy-summary":{
       if(!state.profile){toast("Set up your profile first");break;}
       copyText(daySummaryText(getDay(ui.date,true)),"Day summary copied");break;}
-    case "toggle-training":{
-      day=currentDay();day.training.done=!day.training.done;save();render();break;}
+    case "save-weight":saveWeightFromInput();break;
 
     case "check-adjust":{
       if(state.profile&&state.profile.autoAdjust===false){
