@@ -338,6 +338,14 @@ details summary{min-height:52px;display:flex;align-items:center;font-weight:800;
 .act-preview .akcal{font-size:38px;font-weight:900;color:var(--orange2);line-height:1.1;font-variant-numeric:tabular-nums}
 .act-preview .amacro{font-size:18px;font-weight:800;margin-top:8px}
 .act-preview .aformula{color:var(--muted);font-size:15px;font-weight:650;margin-top:10px;line-height:1.55}
+.sync-code{font-size:clamp(23px,6vw,33px);font-weight:900;line-height:1.35;text-align:center;
+  word-break:break-all;background:#101014;border:1px solid var(--orange);border-radius:16px;
+  padding:20px 14px;margin:18px 0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.sync-status{font-size:18px;font-weight:850;margin:14px 0 4px}
+.sync-status.ok{color:var(--green)}
+.sync-status.pending,.sync-status.offline{color:var(--amber)}
+.sync-status.failed{color:#ff8a7d}
+input.code-input{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:18px}
 </style>
 </head>
 <body>
@@ -349,7 +357,9 @@ details summary{min-height:52px;display:flex;align-items:center;font-weight:800;
 <script>
 "use strict";
 /* Food Log by Ali — free food log. One self-contained file.
-   Your log, weight and your own foods stay in localStorage on this phone.
+   Your log, weight and your own foods live in localStorage on this phone,
+   with optional private cloud backup under your own backup code, so
+   deleting the Home Screen icon loses nothing.
    "Shared by Ali" foods are fetched read-only for everyone; only Ali can
    publish them, with a code stored only on his phone (never in a backup).
    You add what you ate; the scales show % of your daily targets. */
@@ -357,12 +367,15 @@ var LS_KEY = "dietBuilderByAli.v1";
 var LS_SHARED_CACHE = "foodLogByAli.sharedFoods.v1";
 var LS_ADMIN_CODE = "foodLogByAli.adminCode.v1";
 var LS_LAST_EXPORT = "foodLogByAli.lastExport.v1";
+var LS_SYNC_CODE = "foodLogByAli.syncCode.v1";
+var LS_SYNC_META = "foodLogByAli.syncMeta.v1";
 var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
-var VERSION = "27 Dec 2026 · Food Log by Ali · Restore + auto-update";
+var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
+var VERSION = "27 Dec 2026 · Food Log by Ali · Cloud backup";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612271711;
+var BUILD_ID = 202612271745;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -426,15 +439,18 @@ var state=loadState();
 var ui={tab:"today",date:todayISO(),wizStep:1,wiz:null,wizMode:null,profileMode:null,
   profileDraftVals:null,modal:null,toastTimer:null,
   picker:null,amount:null,editingCustomId:null,customReturn:false,publishing:null,
-  restoringShared:null,activity:null};
+  restoringShared:null,activity:null,cloudBusy:null};
 
 function loadState(){
   try{var raw=localStorage.getItem(LS_KEY);if(!raw)return emptyState();
     var s=JSON.parse(raw);if(!s||typeof s!=="object")return emptyState();
     return migrateState(s);}catch(e){return emptyState();}
 }
-function save(){try{localStorage.setItem(LS_KEY,JSON.stringify(state));return true;}
-  catch(e){toast("Could not save on this phone (storage full?)");return false;}}
+var suppressSyncSchedule=false;
+function save(){try{localStorage.setItem(LS_KEY,JSON.stringify(state));}
+  catch(e){toast("Could not save on this phone (storage full?)");return false;}
+  if(!suppressSyncSchedule)noteLocalChange();
+  return true;}
 
 /* ---------- utils ---------- */
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
@@ -1324,7 +1340,7 @@ function customFoodFormHTML(cf){
     '<p class="small muted">Copy the values <b>per 100 g</b> from the package. '+
     'The same food from two brands (Greek yogurt · AH and Greek yogurt · Jumbo) '+
     'stays two separate foods. Comma or dot both work: 1,1 = 1.1. '+
-    'Your foods stay on your phone.</p>';
+    'Your foods are private to you.</p>';
   h+='<label class="field"><span>Name</span><input type="text" id="cf-name" value="'+
       esc(cf.name)+'" placeholder="e.g. Greek yogurt"></label>'+
     brandFieldHTML("cf-brand",cf.brand)+
@@ -1751,6 +1767,476 @@ function adminCodeModalHTML(){
     '<button class="btn" data-action="modal-close">Cancel</button></div>';
 }
 
+/* ---------- private cloud backup ----------
+   One private backup per backup code, so deleting the Home Screen icon
+   loses nothing: reinstall, enter the code, everything returns. The code
+   is generated on this phone, stored only on this phone, and never inside
+   the backup itself; Ali's admin code is never backed up either (the
+   payload state is whitelisted by migrateState). No account, no email —
+   the code is the only key and the server stores only a hash of it.
+   The Shared by Ali list already lives on the server; this protects
+   My foods, the food log, activities, weight and target/profile.
+   Last backup wins; restoring always asks first, showing dates. */
+var BACKUP_WORDS=("river ocean forest mountain valley island harbor meadow desert canyon "+
+"glacier waterfall lake pond stream cliff beach dune jungle savanna tundra volcano lagoon reef "+
+"shore bay fjord plateau prairie orchard garden blossom petal leaf pine oak maple cedar birch "+
+"willow bamboo fern moss ivy rose tulip daisy sunflower lavender jasmine lilac violet orchid "+
+"tiger panda koala zebra otter beaver falcon eagle owl fox wolf bear deer rabbit turtle dolphin "+
+"whale shark octopus penguin flamingo peacock robin sparrow heron lynx bison camel donkey goat "+
+"sheep horse monkey giraffe hippo rhino frog toad snail butterfly ladybug dragonfly firefly "+
+"cricket apple banana orange lemon mango peach pear plum cherry grape melon kiwi fig date "+
+"olive almond walnut hazelnut cashew peanut chestnut honey vanilla cinnamon ginger pepper basil "+
+"mint rosemary thyme sage cocoa coffee bread butter cheese yogurt cloud rainbow thunder "+
+"lightning breeze snowflake raindrop moonlight sunlight starlight comet meteor planet galaxy "+
+"nebula aurora eclipse horizon sunrise sunset twilight dawn dusk amber coral ivory jade ruby "+
+"sapphire emerald pearl crystal diamond copper silver golden bronze marble granite quartz opal "+
+"topaz garnet castle cottage cabin lighthouse bridge tower temple palace market village station "+
+"library museum theater kitchen window lantern candle mirror clock compass letter story song "+
+"melody rhythm guitar piano violin trumpet harp flute anchor sailboat meadowlark bluebird "+
+"seashell starfish coralreef pinecone acorn hazel rowan juniper cypress magnolia camellia "+
+"azalea hydrangea poppy iris lily lotus bergamot").split(" ");
+var syncState={status:"off",timer:null,inFlight:false,queued:false,
+  lastBackupAt:null,lastLocalChangeAt:null,pending:false};
+var pendingRestore=null;
+function syncCode(){
+  try{return String(localStorage.getItem(LS_SYNC_CODE)||"").trim();}
+  catch(e){return "";}
+}
+function setSyncCode(code){
+  try{
+    if(code)localStorage.setItem(LS_SYNC_CODE,code);
+    else localStorage.removeItem(LS_SYNC_CODE);
+  }catch(e){}
+}
+function loadSyncMeta(){
+  try{
+    var meta=JSON.parse(localStorage.getItem(LS_SYNC_META)||"null");
+    if(meta&&typeof meta==="object"){
+      syncState.lastBackupAt=meta.lastBackupAt||null;
+      syncState.lastLocalChangeAt=meta.lastLocalChangeAt||null;
+      syncState.pending=!!meta.pending;
+    }
+  }catch(e){}
+  if(!syncCode())syncState.status="off";
+  else if(syncState.pending)
+    syncState.status=(navigator.onLine===false)?"offline":"failed";
+  else if(syncState.lastBackupAt)syncState.status="ok";
+  else syncState.status="pending";
+}
+function saveSyncMeta(){
+  try{localStorage.setItem(LS_SYNC_META,JSON.stringify({
+    lastBackupAt:syncState.lastBackupAt,
+    lastLocalChangeAt:syncState.lastLocalChangeAt,
+    pending:syncState.pending}));}catch(e){}
+}
+function deviceLabel(){
+  var ua=String(navigator.userAgent||"");
+  var device=/iPhone/.test(ua)?"iPhone":/iPad/.test(ua)?"iPad":
+    /Android/.test(ua)?"Android phone":/Macintosh|Mac OS/.test(ua)?"Mac":
+    /Windows/.test(ua)?"Windows PC":"This device";
+  var browser=/Edg\//.test(ua)?"Edge":/Firefox\//.test(ua)?"Firefox":
+    /CriOS|Chrome\//.test(ua)?"Chrome":/Safari\//.test(ua)?"Safari":"";
+  return browser?device+" · "+browser:device;
+}
+/* Same shape for the cloud backup and the exported file. The state is
+   deep-cloned through migrateState, which keeps only known keys — the
+   backup code and admin code can never be inside the payload. */
+function backupPayload(){
+  var now=new Date().toISOString();
+  return{app:"Food Log by Ali",version:VERSION,format:1,
+    saved_at:now,exported:now,device:deviceLabel(),
+    state:migrateState(JSON.parse(JSON.stringify(state)))};
+}
+function cryptoRandBelow(n){
+  var limit=Math.floor(4294967296/n)*n;
+  var buf=new Uint32Array(1);
+  do{window.crypto.getRandomValues(buf);}while(buf[0]>=limit);
+  return buf[0]%n;
+}
+function generateBackupCode(){
+  var picked=[];
+  while(picked.length<4){
+    var word=BACKUP_WORDS[cryptoRandBelow(BACKUP_WORDS.length)];
+    if(picked.indexOf(word)<0)picked.push(word);
+  }
+  return picked.join("-")+"-"+(1000+cryptoRandBelow(9000));
+}
+function normalizeSyncCode(input){
+  return String(input||"").trim().toLowerCase()
+    .replace(/[\s_]+/g,"-").replace(/-+/g,"-").replace(/^-|-$/g,"");
+}
+function validSyncCode(code){
+  return code.length>=12&&code.length<=80&&
+    /^[a-z0-9]+(-[a-z0-9]+)*$/.test(code);
+}
+function formatBackupWhen(iso){
+  var d=new Date(iso||"");
+  if(isNaN(d.getTime()))return "";
+  var time=d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});
+  if(isoOf(d)===todayISO())return time;
+  return d.toLocaleDateString("en-GB",
+    {day:"numeric",month:"short",year:"numeric"})+", "+time;
+}
+function syncStatusText(){
+  if(syncState.status==="ok")
+    return "Backed up ✓ "+formatBackupWhen(syncState.lastBackupAt);
+  if(syncState.status==="backing")return "Backing up…";
+  if(syncState.status==="offline")
+    return "Offline — backup pending, will retry when you are back online";
+  if(syncState.status==="failed")return "Backup failed — will retry";
+  if(syncState.status==="pending")return "Waiting to back up…";
+  return "";
+}
+function refreshCloudUI(){
+  var section=document.getElementById("cloud-backup-section");
+  if(section)section.innerHTML=cloudBackupSectionHTML();
+  var modalStatus=document.getElementById("cloud-modal-status");
+  if(modalStatus)modalStatus.textContent=syncStatusText();
+}
+function cloudBackupSectionHTML(){
+  var h='<h2>Cloud backup</h2>'+
+    '<p class="muted" style="margin-top:0">Your data is saved privately with your backup code. '+
+    'Delete the icon, reinstall, enter the code, everything returns.</p>';
+  if(!syncCode()){
+    h+='<p class="small muted">My foods, your food log, activities, weight and target '+
+      'back up automatically after every change. No account or email — the code is the '+
+      'only key, and the server stores only a hash of it, never the code itself.</p>'+
+      '<div class="profile-actions">'+
+      '<button class="btn primary" data-action="cloud-turn-on"'+
+      (ui.cloudBusy?" disabled":"")+'>'+
+      (ui.cloudBusy==="turn-on"?"Turning on…":"Turn on cloud backup")+'</button>'+
+      '<button class="btn" data-action="open-cloud-restore"'+
+      (ui.cloudBusy?" disabled":"")+'>Restore from backup code</button></div>';
+    return h;
+  }
+  h+='<p class="sync-status '+esc(syncState.status)+'" id="cloud-status">'+
+    esc(syncStatusText())+'</p>'+
+    '<p class="small muted">Backs up automatically after every change. '+
+    'Keep your backup code somewhere safe — it is the only key to your backup.</p>'+
+    '<div class="profile-actions">'+
+    '<button class="btn primary" data-action="cloud-backup-now"'+
+    (syncState.inFlight||ui.cloudBusy?" disabled":"")+'>'+
+    (syncState.inFlight?"Backing up…":"Back up now")+'</button>'+
+    '<button class="btn" data-action="cloud-show-code">Show my backup code</button>'+
+    '<button class="btn" data-action="open-cloud-restore"'+
+    (ui.cloudBusy?" disabled":"")+'>Restore from backup code</button></div>'+
+    '<button class="quiet-btn" data-action="cloud-delete-1" style="color:#ff8a7d"'+
+    (ui.cloudBusy?" disabled":"")+'>Turn off / delete cloud backup</button>';
+  return h;
+}
+/* Every save() lands here: remember when data last changed (for the
+   restore warning) and, with cloud backup on, debounce ~3s then PUT. */
+function noteLocalChange(){
+  syncState.lastLocalChangeAt=new Date().toISOString();
+  if(syncCode())syncState.pending=true;
+  saveSyncMeta();
+  if(syncCode())scheduleCloudBackup(3000);
+}
+function scheduleCloudBackup(delayMs){
+  if(!syncCode())return;
+  if(syncState.status!=="backing")
+    syncState.status=(navigator.onLine===false)?"offline":"pending";
+  refreshCloudUI();
+  clearTimeout(syncState.timer);
+  syncState.timer=setTimeout(function(){cloudBackupNow(false);},
+    delayMs==null?3000:delayMs);
+}
+function backupFetch(method,code,body){
+  var opts={method:method,headers:{"Accept":"application/json",
+    "x-sync-code":code}};
+  if(body!=null){
+    opts.headers["Content-Type"]="application/json";
+    opts.body=body;
+  }
+  var timer=null;
+  if(typeof AbortController!=="undefined"){
+    var controller=new AbortController();
+    opts.signal=controller.signal;
+    timer=setTimeout(function(){controller.abort();},20000);
+  }
+  return fetch(BACKUP_API,opts).then(function(res){
+    if(timer)clearTimeout(timer);
+    return res.json().catch(function(){return null;})
+      .then(function(data){return{status:res.status,ok:res.ok,data:data};});
+  },function(err){
+    if(timer)clearTimeout(timer);
+    throw err;
+  });
+}
+function cloudBackupNow(manual){
+  var code=syncCode();
+  if(!code)return Promise.resolve(false);
+  clearTimeout(syncState.timer);
+  if(syncState.inFlight){syncState.queued=true;return Promise.resolve(false);}
+  /* always try: navigator.onLine can claim offline while fetch works;
+     a real failure below sets the offline/failed pending status */
+  syncState.inFlight=true;syncState.status="backing";refreshCloudUI();
+  var payload=backupPayload();
+  return backupFetch("PUT",code,JSON.stringify(payload))
+    .then(function(result){
+      syncState.inFlight=false;
+      if(result.ok){
+        syncState.pending=false;syncState.status="ok";
+        syncState.lastBackupAt=
+          (result.data&&result.data.updated_at)||payload.saved_at;
+        saveSyncMeta();refreshCloudUI();
+        if(manual)toast("Backed up ✓");
+        if(syncState.queued){
+          syncState.queued=false;scheduleCloudBackup(500);
+        }
+        return true;
+      }
+      throw new Error("backup "+result.status);
+    })
+    .catch(function(){
+      syncState.inFlight=false;syncState.queued=false;
+      syncState.pending=true;
+      syncState.status=(navigator.onLine===false)?"offline":"failed";
+      saveSyncMeta();refreshCloudUI();
+      if(manual)toast(syncState.status==="offline"?
+        "No internet — backup will retry when you are back online":
+        "Backup failed — will retry");
+      return false;
+    });
+}
+function cloudCodeModalHTML(title){
+  return '<h2>'+esc(title)+'</h2>'+
+    '<div class="sync-code">'+esc(syncCode())+'</div>'+
+    '<p><strong>Save this code somewhere safe — it is the only key to your backup.</strong> '+
+    'Without it, nobody can restore your data, not even Ali.</p>'+
+    '<p class="sync-status '+esc(syncState.status)+'" id="cloud-modal-status">'+
+    esc(syncStatusText())+'</p>'+
+    '<div class="sheet-actions">'+
+    '<button class="btn primary" data-action="cloud-copy-code">Copy code</button>'+
+    '<button class="btn" data-action="cloud-share-code">Share code</button>'+
+    '<button class="btn" data-action="cloud-code-done">Done</button></div>';
+}
+function turnOnCloudBackup(){
+  if(syncCode()||ui.cloudBusy)return;
+  ui.cloudBusy="turn-on";refreshCloudUI();
+  var code=generateBackupCode();
+  var attempts=0;
+  function checkFree(){
+    attempts++;
+    return backupFetch("GET",code,null).then(function(result){
+      if(result.status===200&&attempts<5){
+        /* astronomically unlikely collision: never overwrite a stranger */
+        code=generateBackupCode();
+        return checkFree();
+      }
+      return null;
+    }).catch(function(){return null;});
+  }
+  checkFree().then(function(){
+    ui.cloudBusy=null;
+    setSyncCode(code);
+    syncState.pending=true;syncState.status="pending";
+    saveSyncMeta();
+    showModal(cloudCodeModalHTML("Cloud backup is on"));
+    refreshCloudUI();
+    cloudBackupNow(false);
+  });
+}
+function shareBackupCode(){
+  var text="Food Log by Ali backup code: "+syncCode()+
+    "\nKeep it safe — it is the only key to my backup. "+
+    "To restore: open "+APP_URL+
+    " then Profile → Cloud backup → Restore from backup code.";
+  if(navigator.share){
+    try{
+      var p=navigator.share({title:"Food Log backup code",text:text});
+      if(p&&p.catch)p.catch(function(err){
+        if(!err||err.name!=="AbortError")copyText(syncCode(),"Backup code copied");});
+      return;
+    }catch(e){/* fall through to copy */}
+  }
+  copyText(syncCode(),"Backup code copied");
+}
+function cloudRestoreModalHTML(error){
+  return '<h2>Restore from backup code</h2>'+
+    '<p class="muted">Enter the backup code you saved. Your my foods, food log, '+
+    'activities, weight and target will come back.</p>'+
+    '<label class="field"><span>Backup code</span>'+
+    '<input type="text" id="cloud-restore-input" class="code-input" '+
+    'autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" '+
+    'placeholder="river-apple-tiger-cloud-4839"></label>'+
+    '<div id="cloud-restore-error">'+
+    (error?'<div class="notice bad">'+esc(error)+'</div>':"")+'</div>'+
+    '<div class="sheet-actions">'+
+    '<button class="btn primary" data-action="cloud-restore-find"'+
+    (ui.cloudBusy?" disabled":"")+'>'+
+    (ui.cloudBusy==="restore-find"?"Looking…":"Find my backup")+'</button>'+
+    '<button class="btn" data-action="modal-close">Cancel</button></div>';
+}
+function backupCounts(s){
+  var counts={foods:(s.customFoods||[]).length,days:0,entries:0,
+    activities:0,weights:0};
+  Object.keys(s.days||{}).forEach(function(iso){
+    var day=s.days[iso];
+    if(dayHasLog(day))counts.days++;
+    counts.entries+=(day.entries||[]).length;
+    counts.activities+=(day.activities||[]).length;
+    if(day.weight)counts.weights++;
+  });
+  return counts;
+}
+function countsText(counts){
+  function n(v,one,many){return v+" "+(v===1?one:many);}
+  return n(counts.foods,"food","foods")+" in My foods · "+
+    n(counts.days,"day","days")+" logged ("+
+    n(counts.entries,"food entry","food entries")+", "+
+    n(counts.activities,"activity","activities")+", "+
+    n(counts.weights,"weigh-in","weigh-ins")+")";
+}
+function findCloudBackup(){
+  var input=document.getElementById("cloud-restore-input");
+  var code=normalizeSyncCode(input?input.value:"");
+  var errBox=document.getElementById("cloud-restore-error");
+  function fail(msg){
+    if(errBox)errBox.innerHTML='<div class="notice bad">'+esc(msg)+'</div>';
+  }
+  if(!validSyncCode(code)){
+    fail("Enter the full backup code, like river-apple-tiger-cloud-4839.");
+    return;
+  }
+  ui.cloudBusy="restore-find";
+  showModal(cloudRestoreModalHTML(""));
+  var again=document.getElementById("cloud-restore-input");
+  if(again)again.value=code;
+  backupFetch("GET",code,null).then(function(result){
+    ui.cloudBusy=null;
+    if(result.status===404){
+      showModal(cloudRestoreModalHTML(
+        "No backup found for this code. Check the spelling and try again. Nothing was changed."));
+      var retry=document.getElementById("cloud-restore-input");
+      if(retry)retry.value=code;
+      return;
+    }
+    if(!result.ok||!result.data)throw new Error("restore "+result.status);
+    var payload=result.data.data!=null?result.data.data:result.data;
+    /* unwrap defensively: data may be the payload, a JSON string, or
+       nested one level deeper than expected */
+    for(var depth=0;depth<3&&payload!=null;depth++){
+      if(typeof payload==="string"){
+        try{payload=JSON.parse(payload);}catch(e){payload=null;break;}
+      }
+      if(payload&&typeof payload==="object"&&payload.data!=null&&
+          !payload.state&&!payload.days){payload=payload.data;continue;}
+      break;
+    }
+    var candidate=payload&&(payload.state||payload);
+    if(!candidate||typeof candidate!=="object"||!candidate.days)
+      throw new Error("unreadable backup");
+    var restored=migrateState(candidate);
+    pendingRestore={code:code,state:restored,
+      savedAt:(payload&&payload.saved_at)||result.data.updated_at||null,
+      device:(payload&&payload.device)||"",
+      counts:backupCounts(restored)};
+    showModal(cloudRestoreConfirmHTML());
+  }).catch(function(){
+    ui.cloudBusy=null;
+    showModal(cloudRestoreModalHTML(
+      "Could not reach your backup — check internet and try again. Nothing was changed."));
+    var retry=document.getElementById("cloud-restore-input");
+    if(retry)retry.value=code;
+  });
+}
+function cloudRestoreConfirmHTML(){
+  var r=pendingRestore;
+  var when=r.savedAt?formatBackupWhen(r.savedAt):"";
+  var localCounts=backupCounts(state);
+  var hasLocal=!!state.profile||localCounts.foods>0||localCounts.days>0;
+  var localNewer=false;
+  if(r.savedAt&&syncState.lastLocalChangeAt)
+    localNewer=new Date(syncState.lastLocalChangeAt)>new Date(r.savedAt);
+  if(r.savedAt&&syncState.lastBackupAt&&
+      new Date(r.savedAt)<new Date(syncState.lastBackupAt))
+    localNewer=true;
+  var h='<h2>Restore this backup?</h2>'+
+    '<p>Backup'+(when?' from <strong>'+esc(when)+'</strong>':"")+
+    (r.device?' · '+esc(r.device):"")+'</p>'+
+    '<p><strong>'+esc(countsText(r.counts))+'</strong>'+
+    (r.state.targets?' · target '+fmt(r.state.targets.kcal)+' kcal':"")+'</p>';
+  if(hasLocal){
+    h+='<p class="amber"><strong>It replaces everything currently in the app '+
+      'on this phone</strong> ('+esc(countsText(localCounts))+').</p>';
+    if(syncState.lastLocalChangeAt)
+      h+='<p class="small muted">Data on this phone last changed '+
+        esc(formatBackupWhen(syncState.lastLocalChangeAt))+'.</p>';
+    if(localNewer)
+      h+='<div class="notice"><strong>Careful:</strong> the data on this phone '+
+        'looks newer than this backup. Restoring will replace the newer data.</div>';
+  }
+  h+='<div class="sheet-actions">'+
+    '<button class="btn primary" data-action="cloud-restore-confirm">Restore everything</button>'+
+    '<button class="btn" data-action="cloud-restore-cancel">Cancel</button></div>';
+  return h;
+}
+function confirmCloudRestore(){
+  if(!pendingRestore)return;
+  var r=pendingRestore;
+  pendingRestore=null;
+  state=r.state;
+  suppressSyncSchedule=true;
+  save();
+  relinkSharedFoods(); /* published checks return on restored My foods */
+  suppressSyncSchedule=false;
+  setSyncCode(r.code);
+  syncState.pending=false;syncState.status="ok";
+  syncState.lastBackupAt=r.savedAt||new Date().toISOString();
+  syncState.lastLocalChangeAt=r.savedAt||syncState.lastLocalChangeAt;
+  saveSyncMeta();
+  closeModal();
+  ui.tab=state.profile?"today":"profile";
+  ui.date=todayISO();ui.wiz=null;ui.wizMode=null;ui.wizStep=1;
+  ui.profileMode=null;
+  window.scrollTo(0,0);render();
+  fetchSharedFoods(true);
+  toast("Backup restored ✓ "+countsText(r.counts));
+}
+function deleteCloudBackup(){
+  var code=syncCode();
+  if(!code||ui.cloudBusy)return;
+  ui.cloudBusy="delete";
+  backupFetch("DELETE",code,null).then(function(result){
+    ui.cloudBusy=null;
+    if(!result.ok&&result.status!==404)
+      throw new Error("delete "+result.status);
+    clearTimeout(syncState.timer);
+    setSyncCode("");
+    syncState.status="off";syncState.pending=false;
+    syncState.lastBackupAt=null;syncState.queued=false;
+    saveSyncMeta();
+    closeModal();render();
+    toast("Cloud backup deleted — your data on this phone is untouched");
+  }).catch(function(){
+    ui.cloudBusy=null;
+    showModal('<h2>Could not delete cloud backup</h2>'+
+      '<p>Check internet and try again. Your backup is still on, and your '+
+      'data on this phone is untouched.</p>'+
+      '<div class="sheet-actions">'+
+      '<button class="btn primary" data-action="cloud-delete-1">Try again</button>'+
+      '<button class="btn" data-action="modal-close">Close</button></div>');
+  });
+}
+function initCloudBackup(){
+  loadSyncMeta();
+  refreshCloudUI();
+  window.addEventListener("online",function(){
+    if(syncCode()&&syncState.pending)scheduleCloudBackup(500);
+  });
+  document.addEventListener("visibilitychange",function(){
+    if(document.visibilityState==="hidden"&&syncCode()&&syncState.pending)
+      cloudBackupNow(false);
+  });
+  /* retry on open: a change made just before closing, or a failed
+     backup from last time, goes up by itself */
+  if(syncCode()&&(syncState.pending||!syncState.lastBackupAt||
+      (syncState.lastLocalChangeAt&&syncState.lastBackupAt&&
+       new Date(syncState.lastLocalChangeAt)>new Date(syncState.lastBackupAt))))
+    scheduleCloudBackup(1000);
+}
+
 /* ---------- manual target form (setup + Profile) ---------- */
 
 function manualFormHTML(pr,vals,prefix){
@@ -1847,7 +2333,7 @@ function wizardHTML(){
   if(!ui.wizMode){
     return '<section class="card"><h2>Set your rest-day base target</h2>'+
       '<p class="muted">Then add what you eat and see what % of your target you reached. '+
-      'Your data stays on this phone.</p>'+
+      'Your data stays private — you can turn on cloud backup in Profile.</p>'+
       '<div class="choicegrid">'+
       '<button class="choicecard" data-action="wiz-choose" data-mode="manual">'+
         '<div class="cic">🎯</div><div class="ct">I know my target</div>'+
@@ -1857,7 +2343,9 @@ function wizardHTML(){
         '<div class="cic">🧮</div><div class="ct">Calculate for me</div>'+
         '<div class="cd">Enter your sex, age, height, weight and goal. '+
         'It calculates your rest-day base (BMR × 1.2) — then you log food, weight and activity each day.</div></button>'+
-      '</div></section>';
+      '</div>'+
+      '<button class="quiet-btn" data-action="open-cloud-restore">I have a backup code</button>'+
+      '</section>';
   }
   if(ui.wizMode==="manual"){
     var mvals=pr.manual||{};
@@ -2766,7 +3254,7 @@ function qrSvgHTML(){
 function shareSectionHTML(){
   return '<section class="card share-section"><h2>Share Food Log</h2>'+
     '<p class="muted share-intro">Anyone can use it free. '+
-    'Their foods and weight stay on their phone.</p>'+
+    'Their foods and weight stay private, with optional cloud backup by code.</p>'+
     qrSvgHTML()+
     '<p class="share-caption">Scan to open Food Log by Ali</p>'+
     '<a class="share-link" href="'+APP_URL+'" target="_blank" rel="noopener">'+
@@ -2863,6 +3351,7 @@ function hasFoodsOrLog(){
     return dayHasLog(state.days[iso]);});
 }
 function backupReminderHTML(){
+  if(syncCode())return ""; /* cloud backup keeps a copy; no export nag */
   if(!hasFoodsOrLog())return "";
   var last=null;
   try{last=localStorage.getItem(LS_LAST_EXPORT);}catch(e){}
@@ -2916,20 +3405,21 @@ function profileHTML(){
     'Nothing changes without your tap.</p></section>';
   h+='<section class="card"><h2>My foods</h2>'+
     '<p class="muted">Foods you added yourself, per 100 g. '+
-    'Your foods stay on your phone. Shared foods are published by Ali.</p>'+
+    'Your foods are private to you. Shared foods are published by Ali.</p>'+
     '<div id="my-foods-list">'+myFoodsListHTML()+'</div>'+
     '<div class="profile-actions"><button class="btn primary" data-action="open-custom-form">+ Add my food</button></div></section>';
   h+='<section class="card"><h2>Shared by Ali</h2>'+
     '<p class="muted">Shared foods appear for everyone in Add food. '+
     'Only Ali can publish them.</p>'+
     '<div id="publish-area">'+publishAreaHTML()+'</div></section>';
+  h+='<section class="card" id="cloud-backup-section">'+cloudBackupSectionHTML()+'</section>';
   h+=shareSectionHTML();
-  h+='<section class="card"><h2>Backup</h2>'+
-    '<p class="muted">Your log, weight, activities and my foods are saved only on this phone. Export a backup before changing phones.</p>'+
+  h+='<section class="card"><h2>Backup file</h2>'+
+    '<p class="muted">Export a file copy of your log, weight, activities and my foods, or import one.</p>'+
     '<div id="backup-reminder">'+backupReminderHTML()+'</div>'+
-    '<div class="notice"><strong>Do not delete the Home Screen icon to update — '+
-    'updates arrive automatically. Deleting the icon can delete your data. '+
-    'Use Backup export to keep a copy.</strong></div>'+
+    '<div class="notice"><strong>With cloud backup on, deleting the Home Screen icon loses nothing — '+
+    'reinstall and enter your backup code. Without it, deleting the icon can delete your data. '+
+    'Updates arrive automatically either way.</strong></div>'+
     '<div class="profile-actions">'+
     '<button class="btn" data-action="export">Export backup</button>'+
     '<label class="btn" for="import-file" style="cursor:pointer">Import backup</label>'+
@@ -2950,9 +3440,10 @@ function helpHTML(){
    '<li><b>Read the scales.</b> The big card at the top shows your calories and % of target; below it, protein, carbs and fat. Protein turns green near 100%; calories and fat warn red over 100%.</li>'+
    '<li><b>Fix anything.</b> Tap an entry to change grams with the slider, duplicate or delete it. “Copy yesterday’s food” repeats all of yesterday’s foods in one tap. There are no separate meals — just one list for the day, in the order you added.</li>'+
    '<li><b>Add your foods yourself.</b> My foods starts empty — every food there is one you added. Tap “＋ Add my food”, give it a name, an optional <b>brand</b> (Greek yogurt · AH is a different food from Greek yogurt · Jumbo) and an optional <b>note</b> (for example “1 egg = 50 g”), and copy only four values per 100 g from the package: <b>energy (kcal), protein, carbs and fat (total)</b>. It is saved in My foods for good — edit or delete it any time in Profile.</li>'+
-   '<li><b>Shared foods.</b> Your foods stay on your phone. Shared foods are published by Ali. Foods you register are private — nobody else sees them. Only Ali publishes foods into “Shared by Ali”, and everyone using the app can add those to their day.</li>'+
+   '<li><b>Shared foods.</b> Your foods are private to you. Shared foods are published by Ali. Foods you register are private — nobody else sees them. Only Ali publishes foods into “Shared by Ali”, and everyone using the app can add those to their day.</li>'+
    '<li><b>Add activity any time of day.</b> Tap “＋ Add activity” on Today: <b>Walking</b> (low, moderate or high speed + minutes, or enter steps — 10,000 steps ≈ 7.5 km ≈ 94 min at moderate speed), <b>Cross trainer</b> (minutes) or <b>Strength training</b> (light, moderate or heavy + minutes). Morning walk and evening training both count, and the target recalculates immediately. Extra kcal = (MET − 1) × your weight × hours — MET − 1 because resting burn is already in your base. The extra splits 75% to carbs and 25% to fat; <b>protein does not change with activity</b>. Tap an activity to edit or delete it; past days work the same with the date arrows.</li>'+
    '<li><b>Log your weight</b> once a day in Progress. Your latest weight is used in the activity calculation.</li>'+
+   '<li><b>Cloud backup.</b> In Profile, turn on cloud backup and save your backup code somewhere safe — it is the only key. Your my foods, food log, activities, weight and target then back up automatically after every change. Delete the Home Screen icon, reinstall, tap “I have a backup code”, enter the code, and everything returns. No account or email; the server stores only a hash of your code, never the code itself. The Shared by Ali list is already safe on the server.</li>'+
    '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating — also from your own manual target. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself, and you can turn auto-adjust off in Profile.</li>'+
    '</ol>'+
    '<p><b>Weighing food:</b> the values you enter are per 100 g as eaten — dry and cooked are very different, so enter the food the way you weigh it. Weigh oil, peanut butter, cheese, rice and pasta for the first 2 weeks — oil is the most common hidden calorie.</p>'+
@@ -2961,12 +3452,12 @@ function helpHTML(){
   h+='<section class="card"><h2>📱 Put it on your home screen</h2>'+
    '<p><b>iPhone (Safari):</b> tap Share → “Add to Home Screen” → Add.</p>'+
    '<p><b>Android (Chrome):</b> tap the ⋮ menu → “Install app” or “Add to Home screen”.</p>'+
-   '<div class="notice"><strong>Do not delete the Home Screen icon to update — '+
-   'updates arrive automatically. Deleting the icon can delete your data. '+
-   'Use Backup export to keep a copy.</strong></div>'+
+   '<div class="notice"><strong>With cloud backup on, deleting the Home Screen icon loses nothing — '+
+   'reinstall and enter your backup code. Without it, deleting the icon can delete your data. '+
+   'Updates arrive automatically either way.</strong></div>'+
    '<p class="small muted">After the first load it works offline, including the saved shared list. '+
-   'Share the app link with friends — their log, weight and my foods stay on their phone, '+
-   'yours stay on yours, and everyone sees the same Shared by Ali foods:<br>'+
+   'Share the app link with friends — their log, weight and my foods stay private to them, '+
+   'yours stay private to you, and everyone sees the same Shared by Ali foods:<br>'+
    '<a href="https://ali-bozorgmehr.github.io/food-log/" target="_blank" rel="noopener">ali-bozorgmehr.github.io/food-log</a></p>'+
    (state.profile?'<div class="row"><button class="btn" data-action="copy-summary">📋 Copy day summary</button></div>':'')+
    '</section>';
@@ -2989,8 +3480,7 @@ function helpHTML(){
 
 /* ---------- export / import / reset ---------- */
 function exportBackup(){
-  var data=JSON.stringify({app:"Food Log by Ali",version:VERSION,
-    exported:new Date().toISOString(),state:state},null,2);
+  var data=JSON.stringify(backupPayload(),null,2);
   var name="food-log-backup-"+todayISO()+".json";
   var blob=new Blob([data],{type:"application/json"});
   if(navigator.canShare){
@@ -3041,7 +3531,7 @@ function handleImportFile(file){
   reader.readAsText(file);
 }
 function showModal(html){ui.modal=html;renderOverlay();}
-function closeModal(){ui.modal=null;ui.picker=null;ui.amount=null;ui.activity=null;pendingImport=null;renderOverlay();}
+function closeModal(){ui.modal=null;ui.picker=null;ui.amount=null;ui.activity=null;pendingImport=null;pendingRestore=null;renderOverlay();}
 function renderOverlay(){
   var o=document.getElementById("overlay");
   var toastEl=o.querySelector(".toast");
@@ -3133,6 +3623,10 @@ document.addEventListener("change",function(ev){
   }
   if(el.id!=="log-weight"||!state.profile)return;
   saveWeightFromInput();
+});
+document.addEventListener("keydown",function(ev){
+  if(ev.key==="Enter"&&ev.target&&ev.target.id==="cloud-restore-input"){
+    ev.preventDefault();findCloudBackup();}
 });
 document.addEventListener("focusin",function(ev){
   if(ev.target.id==="amount-grams")ev.target.select();
@@ -3614,6 +4108,33 @@ document.addEventListener("click",function(ev){
       deleteCustomFood(el.dataset.id);
       closeModal();render();
       toast("Deleted "+(dname||"food"));break;}
+    case "cloud-turn-on":turnOnCloudBackup();break;
+    case "cloud-backup-now":cloudBackupNow(true);break;
+    case "cloud-show-code":
+      showModal(cloudCodeModalHTML("Your backup code"));break;
+    case "cloud-copy-code":copyText(syncCode(),"Backup code copied");break;
+    case "cloud-share-code":shareBackupCode();break;
+    case "cloud-code-done":closeModal();render();break;
+    case "open-cloud-restore":{
+      showModal(cloudRestoreModalHTML(""));
+      var restoreInput=document.getElementById("cloud-restore-input");
+      if(restoreInput)restoreInput.focus();
+      break;}
+    case "cloud-restore-find":findCloudBackup();break;
+    case "cloud-restore-confirm":confirmCloudRestore();break;
+    case "cloud-restore-cancel":
+      pendingRestore=null;closeModal();render();break;
+    case "cloud-delete-1":
+      showModal('<h2>Turn off / delete cloud backup?</h2>'+
+        '<p>The backup copy on the server will be deleted and the code removed '+
+        'from this phone. <strong>Your data on this phone stays untouched.</strong></p>'+
+        '<p class="amber"><strong>After this, deleting the Home Screen icon can '+
+        'delete your data again</strong> — the code will no longer restore anything.</p>'+
+        '<div class="sheet-actions">'+
+        '<button class="btn danger" data-action="cloud-delete-confirm">Yes, delete cloud backup</button>'+
+        '<button class="btn" data-action="modal-close">Keep cloud backup</button></div>');
+      break;
+    case "cloud-delete-confirm":deleteCloudBackup();break;
     case "export":exportBackup();break;
     case "import-confirm":{
       if(pendingImport){
@@ -3626,7 +4147,9 @@ document.addEventListener("click",function(ev){
       }break;}
     case "reset-1":
       showModal('<h2>Reset all data?</h2><p>This deletes your profile, targets and every log entry '+
-        'on this phone. Export a backup first if you want to keep them.</p>'+
+        'on this phone.'+(syncCode()?' Cloud backup will be turned off on this phone, '+
+        'but the cloud copy stays — your backup code can still restore it.':
+        ' Export a backup first if you want to keep them.')+'</p>'+
         '<div class="row"><button class="btn danger" data-action="reset-2">Yes, continue</button>'+
         '<button class="btn" data-action="modal-close">Cancel</button></div>');break;
     case "reset-2":
@@ -3634,7 +4157,13 @@ document.addEventListener("click",function(ev){
         '<div class="row"><button class="btn danger" data-action="reset-confirm">Delete everything</button>'+
         '<button class="btn" data-action="modal-close">Keep my data</button></div>');break;
     case "reset-confirm":
-      state=emptyState();save();closeModal();
+      clearTimeout(syncState.timer);
+      setSyncCode(""); /* disconnect first: the empty app must not overwrite the cloud copy */
+      syncState.status="off";syncState.pending=false;syncState.lastBackupAt=null;
+      syncState.lastLocalChangeAt=null;saveSyncMeta();
+      state=emptyState();
+      suppressSyncSchedule=true;save();suppressSyncSchedule=false;
+      closeModal();
       setAdminCode("");
       try{localStorage.removeItem(LS_SHARED_CACHE);
         localStorage.removeItem(LS_LAST_EXPORT);}catch(e){}
@@ -3736,6 +4265,7 @@ relinkSharedFoods(); /* cached shared list restores published checks at once */
 evaluateAdjustment(false);
 render();
 fetchSharedFoods(false); /* fresh shared list; cached one already shows */
+initCloudBackup(); /* pending backup retries by itself on open */
 checkForAppUpdate(); /* newer version arrives by itself; icon stays */
 </script>
 </body>
