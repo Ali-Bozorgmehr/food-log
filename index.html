@@ -315,6 +315,23 @@ details summary{min-height:52px;display:flex;align-items:center;font-weight:800;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .food-note-full{color:var(--muted);font-size:15px;font-weight:600;margin:10px 0 0;
   white-space:pre-wrap;overflow-wrap:anywhere}
+.hero .hbase{font-size:15px;color:var(--muted);font-weight:700;margin-top:6px;font-variant-numeric:tabular-nums}
+.macro-extra{font-size:14px;color:var(--muted);font-weight:650;margin-top:6px}
+.act-section{margin-top:6px}
+.act-addbtn{width:100%;min-height:62px;border-radius:16px;border:1px solid var(--orange);
+  background:var(--panel);color:var(--orange2);font-weight:900;font-size:19px;margin-bottom:14px}
+.act-addbtn:active{transform:scale(.99)}
+.act-types{display:flex;flex-direction:column;gap:12px;margin:18px 0}
+.act-type{text-align:left;min-height:84px;padding:18px 20px;border-radius:16px;
+  border:2px solid var(--line);background:var(--panel2);color:var(--text);width:100%}
+.act-type:active{transform:scale(.99)}
+.act-type .at{font-size:21px;font-weight:900}
+.act-type .ad{color:var(--muted);font-size:15px;margin-top:4px}
+.act-preview{background:#101014;border:1px solid var(--line);border-radius:16px;
+  padding:18px 16px;margin:18px 0;text-align:center}
+.act-preview .akcal{font-size:38px;font-weight:900;color:var(--orange2);line-height:1.1;font-variant-numeric:tabular-nums}
+.act-preview .amacro{font-size:18px;font-weight:800;margin-top:8px}
+.act-preview .aformula{color:var(--muted);font-size:15px;font-weight:650;margin-top:10px;line-height:1.55}
 </style>
 </head>
 <body>
@@ -334,7 +351,7 @@ var LS_KEY = "dietBuilderByAli.v1";
 var LS_SHARED_CACHE = "foodLogByAli.sharedFoods.v1";
 var LS_ADMIN_CODE = "foodLogByAli.adminCode.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
-var VERSION = "27 Dec 2026 · Food Log by Ali · Published check fix";
+var VERSION = "27 Dec 2026 · Food Log by Ali · Activities";
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -371,13 +388,34 @@ var QR_ROWS = [
 "10000010001110001100101000010",
 "11111110111101110110111011010"];
 
+/* ---------- activities ----------
+   Walking (low/moderate/high, minutes or steps), cross trainer (minutes),
+   strength training (light/moderate/heavy, minutes). Only the EXTRA burn
+   is added to the rest-day base target:
+     extra kcal = (MET − 1) × weight kg × hours
+   MET−1 because resting burn (1 MET) is already in the base target.
+   Protein target never changes with activity; the extra kcal split
+   75% to carbs and 25% to fat. */
+var ACTIVITY_METS={
+  walking:{low:2.8,moderate:3.5,high:5.0},
+  cross:{moderate:7.0},
+  strength:{light:3.5,moderate:5.0,heavy:6.0}};
+var ACTIVITY_LEVELS={
+  walking:[["low","Low"],["moderate","Moderate"],["high","High"]],
+  cross:[],
+  strength:[["light","Light"],["moderate","Moderate"],["heavy","Heavy"]]};
+var ACTIVITY_NAMES={walking:"Walking",cross:"Cross trainer",strength:"Strength training"};
+var ACTIVITY_ICONS={walking:"🚶",cross:"🔄",strength:"🏋️"};
+
 /* ---------- state ---------- */
 function emptyState(){return{profile:null,targets:null,targetHistory:[],days:{},customFoods:[],
+  activityBase:null,
   adjustment:{lastCheckDate:null,lastAppliedDate:null,proposal:null}};}
 var state=loadState();
 var ui={tab:"today",date:todayISO(),wizStep:1,wiz:null,wizMode:null,profileMode:null,
   profileDraftVals:null,modal:null,toastTimer:null,
-  picker:null,amount:null,editingCustomId:null,customReturn:false,publishing:null};
+  picker:null,amount:null,editingCustomId:null,customReturn:false,publishing:null,
+  activity:null};
 
 function loadState(){
   try{var raw=localStorage.getItem(LS_KEY);if(!raw)return emptyState();
@@ -484,7 +522,99 @@ function eatenMacros(day){
 function dayHasLog(day){
   if(!day)return false;
   if(day.weight!==""&&day.weight!=null)return true;
+  if(day.activities&&day.activities.length)return true;
   return !!(day.entries&&day.entries.length);
+}
+function activityMet(type,level){
+  var byLevel=ACTIVITY_METS[type];
+  if(!byLevel)return null;
+  if(type==="cross")return byLevel.moderate;
+  return byLevel[level]!=null?byLevel[level]:null;
+}
+function activityLevelLabel(type,level){
+  var found=(ACTIVITY_LEVELS[type]||[]).filter(function(x){return x[0]===level;})[0];
+  return found?found[1]:"";
+}
+function activityTitle(a){
+  var lvl=a.type==="cross"?"":activityLevelLabel(a.type,a.level);
+  return (ACTIVITY_NAMES[a.type]||"Activity")+(lvl?" · "+lvl:"");
+}
+/* Steps -> walking at moderate speed: 0.75 m per step, 4.8 km/h.
+   10,000 steps = 7.5 km = 93.75 min, stored as 94 whole minutes. */
+function stepsDistanceKm(steps){return numOr(steps)*0.00075;}
+function stepsToMinutes(steps){
+  return Math.round(stepsDistanceKm(steps)/4.8*60);
+}
+function activityExtraKcal(met,weightKg,minutes){
+  return Math.round((met-1)*weightKg*(minutes/60));
+}
+/* Extra kcal for the day and how it splits: 75% carbs, 25% fat. */
+function activityTotals(day){
+  var kcal=0;
+  ((day&&day.activities)||[]).forEach(function(a){kcal+=numOr(a.kcal);});
+  kcal=Math.round(kcal);
+  return{kcal:kcal,
+    carbs:Math.round(kcal*0.75/4),
+    fat:Math.round(kcal*0.25/9)};
+}
+/* The target that applies today: rest-day base + activity extra.
+   day.target stays the base snapshot; protein is unchanged. */
+function effectiveTarget(day){
+  var base=(day&&day.target)||state.targets||{kcal:0,protein:0,carbs:0,fat:0};
+  var act=activityTotals(day);
+  var t={};
+  Object.keys(base).forEach(function(k){t[k]=base[k];});
+  t.baseKcal=base.kcal;t.activityKcal=act.kcal;
+  t.carbsAdd=act.carbs;t.fatAdd=act.fat;
+  t.kcal=base.kcal+act.kcal;
+  t.protein=base.protein;
+  t.carbs=base.carbs+act.carbs;
+  t.fat=base.fat+act.fat;
+  return t;
+}
+/* Weight for the activity formula: this day's weight, else the latest
+   daily weight, else the profile weight, else null (ask once). */
+function weightForActivity(day){
+  if(day&&!isBlankVal(day.weight)&&numOr(day.weight)>0)
+    return{kg:numOr(day.weight),source:"this day's weight"};
+  var entries=weightEntries();
+  if(entries.length){
+    var last=entries[entries.length-1];
+    return{kg:last.kg,source:"your latest weight ("+prettyDate(last.date).toLowerCase()+")"};
+  }
+  if(state.profile&&!isBlankVal(state.profile.weight)&&numOr(state.profile.weight)>0)
+    return{kg:numOr(state.profile.weight),source:"your profile weight"};
+  return null;
+}
+function sanitizeActivities(list){
+  if(!Array.isArray(list))return[];
+  var out=[];
+  list.forEach(function(a){
+    if(!a||typeof a!=="object")return;
+    var type=String(a.type||"");
+    if(!ACTIVITY_METS[type])return;
+    var level=null;
+    if(type==="walking")
+      level=["low","moderate","high"].indexOf(a.level)>=0?a.level:"moderate";
+    else if(type==="strength")
+      level=["light","moderate","heavy"].indexOf(a.level)>=0?a.level:"moderate";
+    var minutes=Math.round(+a.minutes);
+    if(isNaN(minutes)||minutes<1||minutes>600)return;
+    function num(v,max){var n=+v;return isNaN(n)?0:clamp(n,0,max);}
+    var met=activityMet(type,level);
+    var weightKg=num(a.weightKg,500);
+    var kcal=num(a.kcal,5000);
+    /* a stored kcal is a snapshot; only recompute if it is missing */
+    if(!kcal&&weightKg>0)kcal=activityExtraKcal(met,weightKg,minutes);
+    var item={id:/^[A-Za-z0-9-]{1,64}$/.test(String(a.id||""))?String(a.id):uid(),
+      type:type,level:level,minutes:minutes,met:met,
+      weightKg:weightKg,kcal:Math.round(kcal)};
+    var steps=Math.round(num(a.steps,200000));
+    if(type==="walking"&&steps>0)item.steps=steps;
+    if(/^([01]\d|2[0-3]):[0-5]\d$/.test(String(a.time||"")))item.time=String(a.time);
+    out.push(item);
+  });
+  return out.slice(0,50);
 }
 function nowTime(){var d=new Date();
   return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");}
@@ -530,7 +660,7 @@ function customFoodObj(cf){
 function migrateDay(day,customById){
   if(!day||typeof day!=="object")return day;
   day.weight=(day.weight==null)?"":day.weight;
-  delete day.training; /* foods + daily weight only */
+  delete day.training; /* old meal-builder activity field; day.activities is kept */
   if(!Array.isArray(day.entries)){
     day.entries=[];
     var sel=day.selections||{};
@@ -570,6 +700,7 @@ function sanitizeDay(day){
   function numOrEmpty(v,max){return (v===""||v==null||isNaN(+v))?"":String(clamp(+v,0,max));}
   day.weight=numOrEmpty(day.weight,500);
   delete day.training; delete day.steps; delete day.sleep;
+  day.activities=sanitizeActivities(day.activities);
   if(day.target)day.target=sanitizeTargets(day.target);
   delete day.mealIds; /* old backups: meals flatten into the one day list */
   day.entries=(Array.isArray(day.entries)?day.entries:[]).filter(function(e){
@@ -672,17 +803,21 @@ function migrateState(s){
   /* only known keys survive — an imported backup can never smuggle in
      an admin code or a fake shared list */
   return{profile:s.profile,targets:s.targets,targetHistory:s.targetHistory,
-    days:s.days,customFoods:s.customFoods,adjustment:s.adjustment};
+    days:s.days,customFoods:s.customFoods,adjustment:s.adjustment,
+    activityBase:(s.activityBase==="rest"||s.activityBase==="includes")?
+      s.activityBase:null};
 }
 function getDay(iso,create){
   var day=state.days[iso];
   if(!day){
     if(!create||!state.profile||!state.targets)return null;
     day={date:iso,
-      target:JSON.parse(JSON.stringify(state.targets)),entries:[],weight:""};
+      target:JSON.parse(JSON.stringify(state.targets)),entries:[],weight:"",
+      activities:[]};
     state.days[iso]=day;save();return day;
   }
   if(!day.target&&state.targets)day.target=JSON.parse(JSON.stringify(state.targets));
+  if(!Array.isArray(day.activities))day.activities=[];
   return day;
 }
 function applyTargetsToFuture(){
@@ -700,20 +835,22 @@ function defaultProfile(){return{name:"",targetMode:"calculated",autoAdjust:true
 
 function calculate(pr){
   var w=numOr(pr.weight),h=numOr(pr.height),age=numOr(pr.age);
-  var bmr = pr.sex==="male" ? 10*w+6.25*h-5*age+5 : 10*w+6.25*h-5*age-161;
-  var base = pr.job==="desk"?1.24 : pr.job==="feet"?1.36 : 1.50;
-  var steps=numOr(pr.steps);
-  var stepsAdj = steps<4000?-0.02 : steps<8000?0 : steps<12000?0.02 : 0.05;
-  var coeff = pr.intensity==="easy"?0.14 : pr.intensity==="hard"?0.30 : 0.22;
-  var trainAdj = numOr(pr.trainDays)*(numOr(pr.trainMinutes)/60)*coeff/7;
-  var factor = clamp(base+stepsAdj+trainAdj,1.20,2.00);
+  var bmrRaw = pr.sex==="male" ? 10*w+6.25*h-5*age+5 : 10*w+6.25*h-5*age-161;
+  var bmr = r0(bmrRaw);
+  /* Rest-day base only — no activity questions in the profile.
+     BMR × 1.2 for normal daily living without exercise. Walking,
+     cross trainer and strength training are logged each day and
+     added on top, at any time of day. */
+  var base = 1.2;
+  var stepsAdj = 0;
+  var trainAdj = 0;
+  var factor = 1.2;
   var tdee = bmr*factor;
   var adj=0,adjWhy="";
-  if(pr.goal==="lose"){adj=-Math.min(0.20*tdee,750);adjWhy="lose fat: −20% of maintenance, maximum −750 kcal";}
-  else if(pr.goal==="recomposition"){adj=-Math.min(0.10*tdee,400);adjWhy="recomposition: −10% of maintenance, maximum −400 kcal";}
-  else if(pr.goal==="gain"){adj=Math.min(0.10*tdee,400);adjWhy="gain muscle: +10% of maintenance, maximum +400 kcal";}
+  if(pr.goal==="lose"){adj=-Math.min(0.20*tdee,750);adjWhy="lose fat: −20% of rest-day maintenance, maximum −750 kcal";}
+  else if(pr.goal==="recomposition"){adj=-Math.min(0.10*tdee,400);adjWhy="recomposition: −10% of rest-day maintenance, maximum −400 kcal";}
+  else if(pr.goal==="gain"){adj=Math.min(0.10*tdee,400);adjWhy="gain muscle: +10% of rest-day maintenance, maximum +400 kcal";}
   else adjWhy="maintain: no change";
-  if(pr.speed==="slow"&&adj!==0){adj=adj/2;adjWhy+="; slow speed halves this";}
   var warnings=[];
   var bmi=w/Math.pow(h/100,2);
   if(age<18){warnings.push("Adults only: under 18, please talk to a doctor or dietitian. No calorie deficit is generated here.");
@@ -730,22 +867,17 @@ function calculate(pr){
   var kcal=kcalRaw;
   if(kcal<floor){kcal=floor;
     warnings.push("Calculated calories were under the safety floor, so they were raised to "+fmt(floor)+" kcal. Do not go lower without professional guidance.");}
-  kcal=Math.round(kcal/10)*10;
-  var targetW=numOr(pr.targetWeight);
+  kcal=r0(kcal);
   var protein,proteinWhy;
-  if((pr.goal==="lose"||pr.goal==="recomposition")&&numOr(pr.bodyfat)>0){
-    var lean=w*(1-numOr(pr.bodyfat)/100);protein=2.6*lean;
-    proteinWhy="2.6 g × lean mass "+r1(lean)+" kg (weight minus "+pr.bodyfat+"% body fat)";}
-  else if(pr.goal==="lose"||pr.goal==="recomposition"){
-    var basis=targetW>0?targetW:w;protein=2.2*basis;
-    proteinWhy="2.2 g × "+(targetW>0?"target weight":"body weight")+" "+basis+" kg";}
-  else if(pr.goal==="gain"){var b2=targetW>w?targetW:w;protein=1.8*b2;
-    proteinWhy="1.8 g × "+b2+" kg";}
+  if(pr.goal==="lose"||pr.goal==="recomposition"){
+    protein=2.2*w;
+    proteinWhy="2.2 g × body weight "+w+" kg";}
+  else if(pr.goal==="gain"){protein=1.8*w;
+    proteinWhy="1.8 g × body weight "+w+" kg";}
   else{protein=1.6*w;proteinWhy="1.6 g × body weight "+w+" kg";}
   protein=r0(protein);
-  var fatBasis=targetW>0?targetW:w;
-  var fat=Math.max(0.8*fatBasis,0.6*w);
-  var fatWhy="0.8 g × "+fatBasis+" kg (minimum 0.6 g/kg body weight)";
+  var fat=0.8*w;
+  var fatWhy="0.8 g × body weight "+w+" kg";
   fat=r0(fat);
   var carbs=(kcal-protein*4-fat*9)/4;
   if(carbs<80){fat=Math.max(r0(0.6*w),r0((kcal-protein*4-80*4)/9));
@@ -753,18 +885,12 @@ function calculate(pr){
   carbs=Math.max(0,r0(carbs));
   var rate=(kcal-tdee)*7/7700;
   var weeks=null;
-  if(targetW>0&&Math.abs(rate)>0.02){
-    var diff=targetW-w;
-    if((diff<0&&rate<0)||(diff>0&&rate>0))weeks=Math.ceil(Math.abs(diff/rate));
-    else if(Math.abs(diff)<0.5)weeks=0;
-  }
-  return{mode:"calculated",manual:false,bmr:r0(bmr),base:base,stepsAdj:stepsAdj,trainAdj:trainAdj,factor:Math.round(factor*100)/100,
+  return{mode:"calculated",manual:false,bmr:bmr,base:base,stepsAdj:stepsAdj,trainAdj:trainAdj,factor:factor,
     tdee:r0(tdee),adjustment:r0(kcal-tdee),adjWhy:adjWhy,kcal:kcal,protein:protein,proteinWhy:proteinWhy,
     fat:fat,fatWhy:fatWhy,carbs:carbs,bmi:r1(bmi),floor:floor,
     expectedRate:Math.round(rate*100)/100,weeks:weeks,warnings:warnings,goal:pr.goal};
 }
 function calcStepsHTML(pr,t){
-  var jobLabel=pr.job==="desk"?"desk job":pr.job==="feet"?"on your feet":"physical job";
   var rateTxt=t.expectedRate===0?"weight should stay about the same":
     "about "+(t.expectedRate<0?"−":"+")+Math.abs(t.expectedRate).toFixed(2)+" kg per week";
   var html='<ol class="steps">';
@@ -772,18 +898,19 @@ function calcStepsHTML(pr,t){
     (pr.sex==="male"?"10×weight + 6.25×height − 5×age + 5":"10×weight + 6.25×height − 5×age − 161")+
     ' = 10×'+pr.weight+' + 6.25×'+pr.height+' − 5×'+pr.age+(pr.sex==="male"?" + 5":" − 161")+
     ' = <b>'+fmt(t.bmr)+' kcal</b>. This is what your body uses at complete rest.</li>';
-  html+='<li><b>Step 2 — Activity factor.</b> '+jobLabel+' = '+t.base.toFixed(2)+
-    '; steps ('+fmt(numOr(pr.steps))+'/day) '+(t.stepsAdj>=0?"+":"")+t.stepsAdj.toFixed(2)+
-    '; training '+pr.trainDays+'×/week, '+pr.trainMinutes+' min, '+pr.intensity+' = +'+t.trainAdj.toFixed(2)+
-    '. Total factor = <b>'+t.factor.toFixed(2)+'</b>.</li>';
-  html+='<li><b>Step 3 — Maintenance (TDEE).</b> BMR × factor = '+fmt(t.bmr)+' × '+t.factor.toFixed(2)+
-    ' = <b>'+fmt(t.tdee)+' kcal</b>. At this amount your weight should stay about the same. It is an estimate — the app corrects it later from your real weight trend.</li>';
+  html+='<li><b>Step 2 — Rest factor.</b> BMR × <b>1.2</b> for normal daily living '+
+    'without exercise. No activity is counted in your profile: walking, cross trainer '+
+    'and strength training are logged each day, at any time, and added on top.</li>';
+  html+='<li><b>Step 3 — Rest-day maintenance.</b> '+fmt(t.bmr)+' × 1.2'+
+    ' = <b>'+fmt(t.tdee)+' kcal</b>. On a rest day, at this amount your weight should stay about the same. '+
+    'It is an estimate — the app corrects it later from your real weight trend.</li>';
   html+='<li><b>Step 4 — Goal adjustment.</b> '+esc(t.adjWhy)+' → '+(t.adjustment>0?"+":"")+fmt(t.adjustment)+
-    ' kcal. Target = <b>'+fmt(t.kcal)+' kcal/day</b>, expected change '+rateTxt+
-    (t.weeks!=null&&t.weeks>0?'; about '+t.weeks+' weeks to '+pr.targetWeight+' kg':'')+'.</li>';
+    ' kcal. Rest-day base target = <b>'+fmt(t.kcal)+' kcal/day</b>, expected change '+rateTxt+
+    '. Rest-day base. Add today\'s activity and your target grows.</li>';
   html+='<li><b>Step 5 — Protein.</b> '+esc(t.proteinWhy)+' = <b>'+t.protein+' g</b> ('+fmt(t.protein*4)+' kcal). Protein protects muscle.</li>';
   html+='<li><b>Step 6 — Fat.</b> '+esc(t.fatWhy)+' = <b>'+t.fat+' g</b> ('+fmt(t.fat*9)+' kcal). Fat is needed for hormones and health.</li>';
-  html+='<li><b>Step 7 — Carbs get the rest.</b> ('+fmt(t.kcal)+' − '+fmt(t.protein*4)+' − '+fmt(t.fat*9)+') ÷ 4 = <b>'+t.carbs+' g</b>. Carbs give you energy.</li>';
+  html+='<li><b>Step 7 — Carbs get the rest.</b> ('+fmt(t.kcal)+' − '+fmt(t.protein*4)+' − '+fmt(t.fat*9)+') ÷ 4 = <b>'+t.carbs+' g</b> on a rest day. '+
+    'Activity adds extra kcal on top: 75% to carbs, 25% to fat. Protein does not change with activity.</li>';
   html+='</ol>';
   t.warnings.forEach(function(w){html+='<div class="notice">⚠️ '+esc(w)+'</div>';});
   html+='<p class="small muted">General guidance, not medical advice. If you are pregnant, have an eating-disorder history, diabetes, or use medication that affects weight, talk to a professional first.</p>';
@@ -875,7 +1002,9 @@ function manualStepsHTML(pr,t){
     "about "+(t.expectedRate<0?"−":"+")+Math.abs(t.expectedRate).toFixed(2)+" kg per week";
   var html='<ol class="steps">';
   html+='<li><b>Your own target.</b> <b>'+fmt(t.kcal)+' kcal/day</b> — entered by you, '+
-    'not calculated from age, height or activity.</li>';
+    'not calculated from age, height or activity. This is your <b>rest-day base</b>: '+
+    'walking and training you log are added on top each day (75% of the extra kcal to carbs, '+
+    '25% to fat; protein does not change with activity).</li>';
   html+='<li><b>Protein</b> <b>'+t.protein+' g</b> ('+esc(t.proteinWhy||"entered by you")+
     ') = '+fmt(t.protein*4)+' kcal.</li>';
   html+='<li><b>Fat</b> <b>'+t.fat+' g</b> ('+esc(t.fatWhy||"entered by you")+
@@ -884,8 +1013,7 @@ function manualStepsHTML(pr,t){
     ') = '+fmt(t.carbs*4)+' kcal.</li>';
   html+='<li><b>Check:</b> protein + carbs + fat = '+fmt(macroKcal)+
     ' kcal, your calorie target is '+fmt(t.kcal)+' kcal.</li>';
-  html+='<li><b>Goal:</b> '+esc(goalLabel(pr.goal))+' — expected change '+rateTxt+
-    (t.weeks!=null&&t.weeks>0?'; about '+t.weeks+' weeks to '+pr.targetWeight+' kg':'')+'. '+
+  html+='<li><b>Goal:</b> '+esc(goalLabel(pr.goal))+' — expected change '+rateTxt+'. '+
     (pr.autoAdjust===false?
       'Auto-adjust is <b>off</b>, so this target only changes when you edit it.':
       'Every 14 days the app may propose ±150 kcal from this target, based on your '+
@@ -900,7 +1028,7 @@ function manualStepsHTML(pr,t){
 function targetExplanationHTML(pr,t){
   if(t.mode==="manual"||pr.targetMode==="manual")return manualStepsHTML(pr,t);
   if(!pr.age||!pr.height||!pr.weight)
-    return '<p class="small muted">Daily target: <b>'+fmt(t.kcal)+' kcal</b> · Protein '+
+    return '<p class="small muted">Rest-day base target: <b>'+fmt(t.kcal)+' kcal</b> · Protein '+
       t.protein+' g · Carbs '+t.carbs+' g · Fat '+t.fat+' g. Use “Edit my target” or '+
       '“Recalculate for me” to change it.</p>';
   return calcStepsHTML(pr,t);
@@ -933,33 +1061,13 @@ function profileFormHTML(pr,prefix,part){
     h+=numHTML(prefix+"height","Height (cm)",pr.height,"e.g. 175","1");
     h+=numHTML(prefix+"weight","Weight (kg)",pr.weight,"e.g. 80","0.1");
     h+='</div>';
-    h+=numHTML(prefix+"bodyfat","Body fat % <span class='hint'>(optional, if you know it)</span>",pr.bodyfat,"e.g. 20","0.1");
-  }
-  if(part==="activity"||part==="all"){
-    h+='<p class="small muted">Only used to calculate your calorie target. '+
-      'You do not log activity every day — only your food and your weight.</p>';
-    h+=selHTML(prefix+"job","Daily activity outside training",pr.job,
-      [["desk","Desk job / mostly sitting"],["feet","On my feet a lot"],["physical","Physical job"]]);
-    h+=numHTML(prefix+"steps","Average steps per day",pr.steps,"e.g. 8000","100");
-    h+='<div class="grid2">';
-    h+=numHTML(prefix+"trainDays","Training days / week",pr.trainDays,"0–7","1");
-    h+=numHTML(prefix+"trainMinutes","Minutes per session",pr.trainMinutes,"e.g. 60","5");
-    h+='</div>';
-    h+='<div class="grid2">';
-    h+=selHTML(prefix+"trainType","Training type",pr.trainType,
-      [["strength","Strength"],["cardio","Cardio"],["mixed","Mixed"],["none","No training"]]);
-    h+=selHTML(prefix+"intensity","Training intensity",pr.intensity,
-      [["easy","Easy"],["moderate","Moderate"],["hard","Hard"]]);
-    h+='</div>';
   }
   if(part==="goal"||part==="all"){
     h+=selHTML(prefix+"goal","Your goal",pr.goal,
       [["lose","Lose fat"],["recomposition","Recomposition — lose fat, keep muscle"],
        ["maintain","Maintain weight"],["gain","Gain muscle"]]);
-    h+='<div class="grid2">';
-    h+=numHTML(prefix+"targetWeight","Target weight kg <span class='hint'>(optional)</span>",pr.targetWeight,"e.g. 75","0.1");
-    h+=selHTML(prefix+"speed","Speed",pr.speed,[["slow","Slow and easy"],["moderate","Moderate"]]);
-    h+='</div>';
+    h+='<p class="small muted">Your target is calculated from rest only: '+
+      'BMR × 1.2, then your goal adjustment. Add today\'s activity and your target grows.</p>';
   }
   return h;
 }
@@ -968,16 +1076,9 @@ function readProfileForm(pr,prefix,part){
   if(part==="about"||part==="all"){
     pr.name=v("name");pr.sex=v("sex");pr.age=normNumVal(v("age"));
     pr.height=normNumVal(v("height"));pr.weight=normNumVal(v("weight"));
-    pr.bodyfat=normNumVal(v("bodyfat"));
-  }
-  if(part==="activity"||part==="all"){
-    pr.job=v("job");pr.steps=normNumVal(v("steps"));
-    pr.trainDays=normNumVal(v("trainDays"));
-    pr.trainMinutes=normNumVal(v("trainMinutes"));
-    pr.trainType=v("trainType");pr.intensity=v("intensity");
   }
   if(part==="goal"||part==="all"){
-    pr.goal=v("goal");pr.targetWeight=normNumVal(v("targetWeight"));pr.speed=v("speed");
+    pr.goal=v("goal");
   }
   return pr;
 }
@@ -986,9 +1087,6 @@ function validateProfile(pr){
   if(!(parseNum(pr.age)>=5&&parseNum(pr.age)<=100))errs.push("Enter your age.");
   if(!(parseNum(pr.height)>=120&&parseNum(pr.height)<=230))errs.push("Enter your height in cm (120–230).");
   if(!(parseNum(pr.weight)>=35&&parseNum(pr.weight)<=300))errs.push("Enter your weight in kg (35–300), for example 93,4.");
-  if(!isBlankVal(pr.bodyfat)&&!(parseNum(pr.bodyfat)>=3&&parseNum(pr.bodyfat)<=60))errs.push("Body fat % should be 3–60, or leave it empty.");
-  if(!isBlankVal(pr.targetWeight)&&!(parseNum(pr.targetWeight)>=35&&parseNum(pr.targetWeight)<=300))errs.push("Target weight should be 35–300 kg, or leave it empty.");
-  if(!(parseNum(pr.trainDays)>=0&&parseNum(pr.trainDays)<=7))errs.push("Training days should be 0–7.");
   return errs;
 }
 function saveProfileAndTargets(pr,reason){
@@ -998,6 +1096,7 @@ function saveProfileAndTargets(pr,reason){
   if(pr.autoAdjust==null)pr.autoAdjust=true;
   state.profile=JSON.parse(JSON.stringify(pr));
   state.targets=t;
+  if(isNew)state.activityBase="rest"; /* wizard sets a rest-day base */
   state.targetHistory.push({date:todayISO(),kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
     reason:reason||(isNew?"First plan":"Recalculated from profile")});
   applyTargetsToFuture();
@@ -1012,6 +1111,7 @@ function saveManualTarget(pr,vals,reason){
   pr.manual={kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat};
   state.profile=JSON.parse(JSON.stringify(pr));
   state.targets=t;
+  if(isNew)state.activityBase="rest"; /* wizard sets a rest-day base */
   state.targetHistory.push({date:todayISO(),kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
     reason:reason||(isNew?"My own target":"Edited my own target")});
   /* new target from today on; past days keep the target that applied then */
@@ -1579,7 +1679,9 @@ function manualFormHTML(pr,vals,prefix){
   vals=vals||{};
   var previewVals={kcal:vals.kcal,protein:vals.protein,carbs:vals.carbs,
     fat:vals.fat,goal:pr.goal,targetWeight:pr.targetWeight};
-  var h='<label class="field targetkcal"><span>Daily calories (kcal)</span>'+
+  var h='<p class="muted" style="margin-top:0">Your <b>rest-day base</b> target. '+
+    'Walking and training you log are added on top each day.</p>'+
+    '<label class="field targetkcal"><span>Daily calories — rest-day base (kcal)</span>'+
     '<input type="text" inputmode="decimal" id="'+prefix+'kcal" value="'+
     esc(vals.kcal==null?"":vals.kcal)+'" placeholder="2700" autocomplete="off"></label>';
   h+='<h3>Macros <span class="muted" style="font-weight:600">(optional)</span></h3>'+
@@ -1665,18 +1767,18 @@ function wizardHTML(){
   if(!ui.wiz)ui.wiz=defaultProfile();
   var pr=ui.wiz,step=ui.wizStep;
   if(!ui.wizMode){
-    return '<section class="card"><h2>Set your daily target</h2>'+
+    return '<section class="card"><h2>Set your rest-day base target</h2>'+
       '<p class="muted">Then add what you eat and see what % of your target you reached. '+
       'Your data stays on this phone.</p>'+
       '<div class="choicegrid">'+
       '<button class="choicecard" data-action="wiz-choose" data-mode="manual">'+
         '<div class="cic">🎯</div><div class="ct">I know my target</div>'+
-        '<div class="cd">Enter your daily calories yourself, for example 2700 kcal. '+
-        'Protein, carbs and fat are optional.</div></button>'+
+        '<div class="cd">Enter your rest-day base calories yourself, for example 2400 kcal. '+
+        'Protein, carbs and fat are optional. Walking and training you log are added on top.</div></button>'+
       '<button class="choicecard" data-action="wiz-choose" data-mode="calc">'+
         '<div class="cic">🧮</div><div class="ct">Calculate for me</div>'+
-        '<div class="cd">Enter your age, height, weight, activity, training and goal — only to calculate. '+
-        'After that you log only food and daily weight.</div></button>'+
+        '<div class="cd">Enter your sex, age, height, weight and goal. '+
+        'It calculates your rest-day base (BMR × 1.2) — then you log food, weight and activity each day.</div></button>'+
       '</div></section>';
   }
   if(ui.wizMode==="manual"){
@@ -1688,7 +1790,7 @@ function wizardHTML(){
       '<button class="quiet-btn" data-action="wiz-choice-back">← Choose again</button>'+
       '</section>';
   }
-  var dots='<div class="wizdots">'+[1,2,3,4].map(function(i){
+  var dots='<div class="wizdots">'+[1,2,3].map(function(i){
     return '<i class="'+(i<=step?"on":"")+'"></i>';}).join("")+'</div>';
   var h='<section class="card"><h2>🧮 Calculate for me</h2>'+dots;
   if(step===1){
@@ -1696,18 +1798,16 @@ function wizardHTML(){
     h+='<button class="btn primary big" data-action="wiz-next">Next →</button>'+
        '<button class="quiet-btn" data-action="wiz-choice-back">← Choose again</button>';
   }else if(step===2){
-    h+='<h3>2 · For calculating your target</h3>'+profileFormHTML(pr,"w-","activity");
-    h+='<button class="btn primary big" data-action="wiz-next">Next →</button>'+
-       '<button class="quiet-btn" data-action="wiz-back">← Back</button>';
-  }else if(step===3){
-    h+='<h3>3 · Your goal</h3>'+profileFormHTML(pr,"w-","goal");
+    h+='<h3>2 · Your goal</h3>'+profileFormHTML(pr,"w-","goal");
     h+='<button class="btn primary big" data-action="wiz-next">Calculate my target →</button>'+
        '<button class="quiet-btn" data-action="wiz-back">← Back</button>';
   }else{
     var t=calculate(pr);
-    h+='<h3>4 · Your daily target</h3>';
+    h+='<h3>3 · Your rest-day base target</h3>'+
+      '<p class="muted"><b>Rest-day base. Add today\'s activity and your target grows.</b> '+
+      'Walking, cross trainer and strength training are added on top, any time of day.</p>';
     h+='<div class="statgrid" style="margin-bottom:16px">'+
-      '<div class="stat"><div class="sl">Calories</div><div class="sv">'+fmt(t.kcal)+'</div><div class="small muted">kcal / day</div></div>'+
+      '<div class="stat"><div class="sl">Calories</div><div class="sv">'+fmt(t.kcal)+'</div><div class="small muted">kcal / rest day</div></div>'+
       '<div class="stat"><div class="sl">Protein</div><div class="sv">'+t.protein+' g</div><div class="small muted">per day</div></div>'+
       '<div class="stat"><div class="sl">Carbs</div><div class="sv">'+t.carbs+' g</div><div class="small muted">per day</div></div>'+
       '<div class="stat"><div class="sl">Fat</div><div class="sv">'+t.fat+' g</div><div class="small muted">per day</div></div></div>';
@@ -1730,29 +1830,36 @@ function pctClass(key,pct){
   if(key==="p"){if(pct>=95&&pct<=115)return"ok";if(pct>130)return"over";return"";}
   if(pct>100)return"over";if(pct>=95)return"ok";return"";
 }
-function scaleHTML(key,label,val,target,unit){
+function scaleHTML(key,label,val,target,unit,extraLine){
   var pct=target>0?val/target*100:0;
   var cls=pctClass(key,pct);
   return '<div class="macro-row"><div class="macro-top">'+
     '<span class="mname">'+label+'</span>'+
     '<span class="mval">'+fmt(val)+' / '+fmt(target)+' '+unit+' &nbsp;<b class="'+cls+'">'+r0(pct)+'%</b></span></div>'+
-    '<div class="bar"><i class="'+cls+'" style="width:'+clamp(pct,0,100)+'%"></i></div></div>';
+    '<div class="bar"><i class="'+cls+'" style="width:'+clamp(pct,0,100)+'%"></i></div>'+
+    (extraLine?'<div class="macro-extra">'+extraLine+'</div>':'')+'</div>';
 }
 function scalesHTML(day){
-  var e=eatenMacros(day),t=day.target;
+  var e=eatenMacros(day),t=effectiveTarget(day);
   var pct=t.kcal>0?e.kcal/t.kcal*100:0;
   var cls=pctClass("kcal",pct);
   var rem=t.kcal-e.kcal;
+  var hasAct=t.activityKcal>0;
   return '<section class="hero" aria-label="Calories today">'+
     '<div class="hlabel">Calories</div>'+
     '<div class="hpct '+cls+'">'+r0(pct)+'%</div>'+
     '<div class="hval">'+fmt(e.kcal)+' of '+fmt(t.kcal)+' kcal</div>'+
+    (hasAct?'<div class="hbase">Base '+fmt(t.baseKcal)+' + activity '+
+      fmt(t.activityKcal)+' = '+fmt(t.kcal)+' kcal</div>':'')+
     '<div class="hleft">'+(rem>=0?fmt(rem)+' kcal left':fmt(-rem)+' kcal over')+'</div>'+
     '<div class="bar"><i class="'+cls+'" style="width:'+clamp(pct,0,100)+'%"></i></div></section>'+
     '<section class="macros" aria-label="Protein, carbs and fat">'+
-    scaleHTML("p","Protein",e.p,t.protein,"g")+
-    scaleHTML("c","Carbs",e.c,t.carbs,"g")+
-    scaleHTML("f","Fat",e.f,t.fat,"g")+
+    scaleHTML("p","Protein",e.p,t.protein,"g",
+      hasAct?"Protein does not change with activity":"")+
+    scaleHTML("c","Carbs",e.c,t.carbs,"g",
+      hasAct?"+"+t.carbsAdd+" g from activity · base "+fmt(day.target.carbs)+" g":"")+
+    scaleHTML("f","Fat",e.f,t.fat,"g",
+      hasAct?"+"+t.fatAdd+" g from activity · base "+fmt(day.target.fat)+" g":"")+
     '</section>';
 }
 function updateScalesUI(day){
@@ -1783,7 +1890,7 @@ function entryNote(e){
   return sf?cleanNote(sf.note):"";
 }
 function entrySheetHTML(e,day){
-  var m=entryMacros(e),t=day.target;
+  var m=entryMacros(e),t=effectiveTarget(day);
   var pct=t&&t.kcal>0?r0(m.kcal/t.kcal*100):0;
   return '<div class="spread"><h2 style="margin:0">'+esc(e.name)+brandHTML(e.brand)+'</h2>'+
     '<button class="btn small" data-action="modal-close" aria-label="Close">× Close</button></div>'+
@@ -1818,11 +1925,241 @@ function dayFoodHTML(day){
   else if(yCount)
     h+='<button class="quiet-btn" data-action="copy-yesterday">Copy '+
       (day.date===todayISO()?"yesterday":"previous day")+"'s food ("+yCount+')</button>';
+  return h+'</section>';
+}
+function activityRowHTML(a){
+  return '<button class="entry" data-action="edit-activity" data-id="'+esc(a.id)+'" '+
+    'aria-label="'+esc(activityTitle(a))+', '+a.minutes+' minutes, plus '+fmt(a.kcal)+' kcal">'+
+    '<span class="emain"><span class="ename">'+(ACTIVITY_ICONS[a.type]||"")+' '+
+    esc(activityTitle(a).replace("Strength training","Strength"))+'</span>'+
+    '<div class="emac">'+(a.steps?fmt(a.steps)+' steps · ':'')+a.minutes+' min'+
+    (a.time?' · '+esc(a.time):'')+'</div></span>'+
+    '<span class="ekcal">+'+fmt(a.kcal)+' kcal</span><span class="chev">›</span></button>';
+}
+function activitySectionHTML(day){
+  var acts=day.activities||[];
+  var tot=activityTotals(day);
+  var h='<section class="act-section"><h2 class="list-title">Activity</h2>';
+  if(acts.length){
+    h+='<div class="card" style="padding:6px 22px">'+
+      acts.map(activityRowHTML).join("")+'</div>'+
+      '<p class="muted" style="margin:0 2px 14px">Activity adds <b>+'+fmt(tot.kcal)+
+      ' kcal</b> to '+(day.date===todayISO()?"today's":"this day's")+' target: carbs +'+
+      tot.carbs+' g, fat +'+tot.fat+' g. Protein does not change.</p>';
+  }else{
+    h+='<div class="empty-list">No activity yet. Add walking or training and '+
+      (day.date===todayISO()?"today's":"this day's")+' target goes up.</div>';
+  }
+  h+='<button class="act-addbtn" data-action="open-activity">+ Add activity</button>';
   h+='<button class="quiet-btn" data-action="goto-progress">'+
     (day.weight?((day.date===todayISO()?"Weight today: ":"Weight: ")+
       r1(numOr(day.weight))+" kg ›"):"Log weight ›")+'</button>';
   return h+'</section>';
 }
+
+/* ---------- add / edit activity ---------- */
+function activityGuardHTML(){
+  var base=state.targets?state.targets.kcal:0;
+  return '<h2>Add activity</h2>'+
+    '<p class="muted">Your target ('+fmt(base)+' kcal) is now your <b>rest-day base</b>. '+
+    'Activity you log is added on top, any time of day. One check first, so '+
+    'training is never counted twice:</p>'+
+    '<div class="act-types">'+
+    '<button class="act-type" data-action="act-guard-rest">'+
+      '<div class="at">My target is my rest-day base</div>'+
+      '<div class="ad">Add activities on top. Example: base 2,400 + training 537 = 2,937 kcal.</div></button>'+
+    '<button class="act-type" data-action="act-guard-includes">'+
+      '<div class="at">My target already includes my training</div>'+
+      '<div class="ad">Then adding activity would count training twice. '+
+      'First set a lower rest-day base in Profile.</div></button>'+
+    '</div>'+
+    '<button class="quiet-btn" data-action="modal-close">Cancel</button>';
+}
+function activityIncludesHTML(){
+  var base=state.targets?state.targets.kcal:0;
+  return '<h2>Set a rest-day base first</h2>'+
+    '<p>Your base now is <b>'+fmt(base)+' kcal</b> and it already includes your training. '+
+    'If you add activity on top of that, training counts twice.</p>'+
+    '<p class="muted">Set a lower <b>rest-day base</b> in Profile — your target without '+
+    'walking or training — then add each day\'s activity on top. '+
+    'Recalculate does this for you: BMR × 1.2, then your goal adjustment, '+
+    'with no activity questions.</p>'+
+    '<div class="sheet-actions">'+
+    '<button class="btn primary" data-action="act-includes-recalc">🧮 Recalculate rest-day base</button>'+
+    '<button class="btn" data-action="act-includes-edit">🎯 Edit my base target</button>'+
+    '<button class="btn" data-action="act-includes-rest-now">My base is rest-day now — add activity</button>'+
+    '</div>'+
+    '<button class="quiet-btn" data-action="modal-close">Cancel</button>';
+}
+function activityTypeHTML(){
+  var day=getDay(ui.date,true);
+  return '<div class="spread"><h2 style="margin:0">Add activity</h2>'+
+    '<button class="btn small" data-action="modal-close" aria-label="Close">× Close</button></div>'+
+    '<p class="muted" style="margin:10px 0 0">'+prettyDate(ui.date)+' · '+
+    fullDate(ui.date)+'. Add activity any time of day — morning walk and '+
+    'evening training both count. It adds kcal, carbs and fat to '+
+    (ui.date===todayISO()?"today's":"this day's")+' target; protein does not change.</p>'+
+    '<div class="act-types">'+
+    '<button class="act-type" data-action="act-type" data-type="walking">'+
+      '<div class="at">🚶 Walking</div>'+
+      '<div class="ad">Low, moderate or high speed + minutes — or enter steps.</div></button>'+
+    '<button class="act-type" data-action="act-type" data-type="cross">'+
+      '<div class="at">🔄 Cross trainer</div>'+
+      '<div class="ad">Minutes, moderate effort.</div></button>'+
+    '<button class="act-type" data-action="act-type" data-type="strength">'+
+      '<div class="at">🏋️ Strength training</div>'+
+      '<div class="ad">Light, moderate or heavy + minutes.</div></button>'+
+    '</div>';
+}
+function newActivityDraft(type){
+  return{id:null,type:type,
+    level:type==="walking"?"moderate":type==="strength"?"moderate":null,
+    mode:"minutes",
+    minutes:type==="cross"?30:60,
+    steps:10000,weightInput:"",invalid:false};
+}
+function activityDraftCalc(){
+  var d=ui.activity,day=getDay(ui.date,true);
+  var level=d.type==="cross"?null:(d.mode==="steps"?"moderate":d.level);
+  var met=activityMet(d.type,level);
+  var minutes,steps=null;
+  if(d.type==="walking"&&d.mode==="steps"){
+    steps=Math.round(parseNum(d.steps));
+    minutes=isNaN(steps)?0:stepsToMinutes(steps);
+  }else{
+    minutes=Math.round(parseNum(d.minutes));
+  }
+  var known=weightForActivity(day);
+  var weightKg=known?known.kg:parseNum(d.weightInput);
+  var valid=true,error="";
+  if(d.type==="walking"&&d.mode==="steps"){
+    if(isNaN(steps)||steps<100||steps>100000){
+      valid=false;error="Enter steps between 100 and 100,000, for example 10000.";}
+  }else if(isNaN(minutes)||minutes<1||minutes>600){
+    valid=false;error="Enter minutes between 1 and 600.";
+  }
+  if(valid&&!(weightKg>=35&&weightKg<=300)){
+    valid=false;error="Enter your weight (35–300 kg) — it is saved as today's weight.";
+  }
+  var kcal=valid?activityExtraKcal(met,weightKg,minutes):0;
+  return{level:level,met:met,minutes:minutes,steps:steps,
+    weightKg:weightKg,weightKnown:known,
+    kcal:kcal,carbs:Math.round(kcal*0.75/4),fat:Math.round(kcal*0.25/9),
+    valid:valid,error:error};
+}
+function fmtMet(met){return String(met).replace(/\.0$/,"");}
+function activityPreviewHTML(){
+  var d=ui.activity,c=activityDraftCalc();
+  if(!c.valid)
+    return '<div class="act-preview"><p class="muted" style="margin:0">'+
+      esc(c.error)+'</p></div>';
+  var h='<div class="act-preview">'+
+    '<div class="akcal">+'+fmt(c.kcal)+' kcal</div>'+
+    '<div class="amacro">Carbs +'+c.carbs+' g · Fat +'+c.fat+' g · Protein unchanged</div>';
+  if(c.steps)
+    h+='<div class="aformula">'+fmt(c.steps)+' steps × 0.75 m = '+
+      r1(stepsDistanceKm(c.steps))+' km · '+r1(stepsDistanceKm(c.steps))+
+      ' ÷ 4.8 km/h ≈ '+c.minutes+' min at moderate speed</div>';
+  h+='<div class="aformula">Extra kcal = (MET − 1) × weight × hours<br>'+
+    '('+fmtMet(c.met)+' − 1) × '+r1(c.weightKg)+' kg × ('+c.minutes+' ÷ 60) h = '+
+    '<b>+'+fmt(c.kcal)+' kcal</b><br>'+
+    'MET − 1 because resting burn is already in your rest-day base; '+
+    'only the extra is added. Split: 75% carbs, 25% fat.</div></div>';
+  return h;
+}
+function activityFormHTML(){
+  var d=ui.activity,day=getDay(ui.date,true);
+  var editing=!!d.id;
+  var known=weightForActivity(day);
+  var h='<div class="spread"><button class="btn small" data-action="act-back">‹ '+
+    (editing?"Cancel":"Back")+'</button>'+
+    '<span class="muted" style="font-weight:700">'+prettyDate(ui.date)+'</span></div>'+
+    '<h2 class="amount-name">'+(ACTIVITY_ICONS[d.type]||"")+' '+
+    esc(ACTIVITY_NAMES[d.type])+'</h2>';
+  if(d.type==="walking"){
+    h+='<div class="chips" role="group" aria-label="Enter by minutes or steps">'+
+      '<button data-action="act-mode" data-mode="minutes" class="'+
+        (d.mode==="minutes"?"on":"")+'">Minutes</button>'+
+      '<button data-action="act-mode" data-mode="steps" class="'+
+        (d.mode==="steps"?"on":"")+'">Steps</button></div>';
+  }
+  if(d.type!=="cross"&&d.mode!=="steps"){
+    h+='<div class="chips" role="group" aria-label="'+
+      (d.type==="walking"?"Walking speed":"Effort")+'">'+
+      ACTIVITY_LEVELS[d.type].map(function(x){
+        return '<button data-action="act-level" data-level="'+x[0]+'" class="'+
+          (d.level===x[0]?"on":"")+'">'+x[1]+
+          (d.type==="walking"?(x[0]==="low"?" speed":x[0]==="high"?" speed":" speed"):"")+
+          '</button>';}).join("")+'</div>';
+  }
+  if(d.type==="walking"&&d.mode==="steps"){
+    h+='<p class="muted" style="margin:0">Steps are converted at moderate speed '+
+      '(0.75 m per step, 4.8 km/h).</p>'+
+      '<div class="presets">'+[5000,10000,15000].map(function(n){
+        return '<button data-action="act-preset-steps" data-steps="'+n+'" class="'+
+          (+d.steps===n?"on":"")+'">'+fmt(n)+' steps</button>';}).join("")+'</div>'+
+      '<div class="gramsrow"><input type="text" inputmode="numeric" id="act-steps" '+
+      'value="'+esc(d.steps)+'" autocomplete="off" aria-label="Steps" style="width:190px">'+
+      '<span class="gunit">steps</span></div>';
+  }else{
+    var mins=Math.round(parseNum(d.minutes))||0;
+    h+='<div class="presets">'+[20,30,45,60,90].map(function(n){
+        return '<button data-action="act-preset-min" data-minutes="'+n+'" class="'+
+          (mins===n?"on":"")+'">'+n+' min</button>';}).join("")+'</div>'+
+      '<div class="gramsrow"><input type="text" inputmode="decimal" id="act-minutes" '+
+      'value="'+esc(d.minutes)+'" autocomplete="off" aria-label="Minutes, 1 to 600">'+
+      '<span class="gunit">min</span></div>'+
+      '<div class="slider-row">'+
+      '<button class="stepbtn" data-action="act-step" data-delta="-5" aria-label="5 minutes less">−</button>'+
+      '<input type="range" class="portion-slider" id="act-slider" min="0" max="180" step="5" '+
+      'value="'+clamp(mins,0,180)+'" style="--fillpct:'+(clamp(mins,0,180)/180)+'" '+
+      'aria-label="Minutes: slide, 0 to 180">'+
+      '<button class="stepbtn" data-action="act-step" data-delta="5" aria-label="5 minutes more">+</button></div>'+
+      '<div class="slider-labels" aria-hidden="true"><span>0 min</span><span>180 min</span></div>';
+  }
+  if(known){
+    h+='<p class="muted" style="text-align:center;margin:16px 0 0">Using '+
+      r1(known.kg)+' kg — '+esc(known.source)+'.</p>';
+  }else{
+    h+='<label class="field" style="margin-top:18px"><span>Your weight (kg) '+
+      '<span class="hint">(needed for the calculation — saved as today\'s weight)</span></span>'+
+      '<input type="text" inputmode="decimal" id="act-weight" value="'+
+      esc(d.weightInput)+'" placeholder="e.g. 92" autocomplete="off"></label>';
+  }
+  var c=activityDraftCalc();
+  h+='<div id="act-preview">'+activityPreviewHTML()+'</div>'+
+    '<button class="btn primary big" id="act-confirm" data-action="act-confirm"'+
+    (c.valid?'':' disabled')+'>'+(editing?"Save activity":
+      "Add to "+(ui.date===todayISO()?"today":prettyDate(ui.date)))+'</button>';
+  if(editing)
+    h+='<div class="sheet-actions"><button class="btn danger" data-action="act-delete">'+
+      'Delete activity</button></div>';
+  return h;
+}
+function updateActivityUI(){
+  var d=ui.activity;if(!d)return;
+  var pv=document.getElementById("act-preview");
+  if(pv)pv.innerHTML=activityPreviewHTML();
+  var c=activityDraftCalc();
+  var confirm=document.getElementById("act-confirm");
+  if(confirm)confirm.disabled=!c.valid;
+  var slider=document.getElementById("act-slider");
+  var mins=Math.round(parseNum(d.minutes))||0;
+  if(slider){slider.value=clamp(mins,0,180);
+    slider.style.setProperty("--fillpct",clamp(mins,0,180)/180);}
+  var mi=document.getElementById("act-minutes");
+  if(mi&&document.activeElement!==mi)mi.value=d.minutes;
+  document.querySelectorAll("[data-action='act-preset-min']").forEach(function(b){
+    b.classList.toggle("on",+b.dataset.minutes===mins);});
+  document.querySelectorAll("[data-action='act-preset-steps']").forEach(function(b){
+    b.classList.toggle("on",+b.dataset.steps===Math.round(parseNum(d.steps)));});
+}
+function openActivityFlow(){
+  if(state.activityBase==="rest"){ui.activity=null;showModal(activityTypeHTML());}
+  else if(state.activityBase==="includes"){ui.activity=null;showModal(activityIncludesHTML());}
+  else{ui.activity=null;showModal(activityGuardHTML());}
+}
+
 function weightLogHTML(day){
   var isToday=day.date===todayISO();
   return '<section class="card"><h2>Daily weight</h2>'+
@@ -1841,30 +2178,36 @@ function weightLogHTML(day){
     'Morning, after the toilet, before eating. Leave empty and save to remove a day.</p></section>';
 }
 function weekSummary(endISO){
-  var kcal=[],pro=[],weights=[];
+  var kcal=[],pro=[],weights=[],actKcal=0,actDays=0;
   for(var i=6;i>=0;i--){
     var day=state.days[addDays(endISO,-i)];
     if(!day)continue;
     var e=eatenMacros(day);
     if(e.kcal>0){kcal.push(e.kcal);pro.push(e.p);}
+    var at=activityTotals(day);
+    if(at.kcal>0){actKcal+=at.kcal;actDays++;}
     if(!isBlankVal(day.weight)&&numOr(day.weight)>0)weights.push(numOr(day.weight));
   }
   function avg(a){return a.length?a.reduce(function(x,y){return x+y;},0)/a.length:null;}
   var streak=0,iso=endISO;
   while(dayHasLog(state.days[iso])){streak++;iso=addDays(iso,-1);}
   return{avgKcal:avg(kcal),avgProtein:avg(pro),avgWeight:avg(weights),
-    streak:streak,eatDays:kcal.length,weightDays:weights.length};
+    streak:streak,eatDays:kcal.length,weightDays:weights.length,
+    actKcal:actKcal,actDays:actDays};
 }
 
 function todayHTML(){
   var day=getDay(ui.date,true);
   if(!day)return wizardHTML();
-  return dateNavHTML()+scalesHTML(day)+addBarHTML(day)+dayFoodHTML(day);
+  return dateNavHTML()+scalesHTML(day)+addBarHTML(day)+dayFoodHTML(day)+
+    activitySectionHTML(day);
 }
 function daySummaryText(day){
-  var t=day.target,e=eatenMacros(day);
+  var t=effectiveTarget(day),e=eatenMacros(day);
   var lines=["Food Log by Ali — "+fullDate(day.date),
-    "Target: "+fmt(t.kcal)+" kcal · P "+t.protein+" g · C "+t.carbs+" g · F "+t.fat+" g",""];
+    "Target: "+fmt(t.kcal)+" kcal · P "+t.protein+" g · C "+t.carbs+" g · F "+t.fat+" g"+
+    (t.activityKcal>0?" (base "+fmt(t.baseKcal)+" + activity "+fmt(t.activityKcal)+
+      " kcal; carbs +"+t.carbsAdd+" g, fat +"+t.fatAdd+" g, protein unchanged)":""),""];
   (day.entries||[]).forEach(function(en){
     var em=entryMacros(en);
     lines.push("• "+entryDisplayName(en)+(en.grams?" "+fmtGrams(en.grams)+" g":"")+
@@ -1872,6 +2215,11 @@ function daySummaryText(day){
       " · C "+fmt(em.c)+" · F "+fmt(em.f));
   });
   if(day.entries&&day.entries.length)lines.push("");
+  (day.activities||[]).forEach(function(a){
+    lines.push("• "+activityTitle(a)+" — "+a.minutes+" min"+
+      (a.steps?" ("+fmt(a.steps)+" steps)":"")+" — +"+fmt(a.kcal)+" kcal");
+  });
+  if(day.activities&&day.activities.length)lines.push("");
   function pct(v,tg){return tg>0?r0(v/tg*100):0;}
   if(day.weight)lines.push("Weight: "+r1(numOr(day.weight))+" kg");
   lines.push("Day total: "+fmt(e.kcal)+" kcal ("+pct(e.kcal,t.kcal)+"%) · P "+fmt(e.p)+
@@ -1982,7 +2330,7 @@ function amountHTML(){
   return h;
 }
 function amountPreviewHTML(){
-  var a=ui.amount,food=a.food,day=getDay(ui.date,true),t=day.target;
+  var a=ui.amount,food=a.food,day=getDay(ui.date,true),t=effectiveTarget(day);
   var m=macrosOfPer100(food,a.grams);
   var pct=t.kcal>0?r0(m.kcal/t.kcal*100):0;
   return '<p class="amount-line">'+fmt(m.kcal)+' kcal · P '+fmt(m.p)+' g · C '+fmt(m.c)+' g · F '+fmt(m.f)+' g</p>'+
@@ -2043,7 +2391,8 @@ function evaluateAdjustment(force){
   var eatDays=[],targetSum=0;
   for(var i=0;i<14;i++){
     var iso=addDays(start,i),day=state.days[iso];
-    if(day){var e=eatenMacros(day);if(e.kcal>0){eatDays.push(e.kcal);targetSum+=day.target.kcal;}}
+    if(day){var e=eatenMacros(day);if(e.kcal>0){eatDays.push(e.kcal);
+      targetSum+=effectiveTarget(day).kcal; /* base + that day's activity */}}
   }
   if(weights.length<8||eatDays.length<8)return null;
   var avgEaten=eatDays.reduce(function(a,b){return a+b;},0)/eatDays.length;
@@ -2116,7 +2465,7 @@ function applyAdjustment(){
   state.adjustment.proposal=null;
   applyTargetsToFuture();
   save();
-  toast("New target: "+fmt(t.kcal)+" kcal/day");
+  toast("New rest-day base: "+fmt(t.kcal)+" kcal/day");
 }
 function undoAdjustment(){
   for(var i=state.targetHistory.length-1;i>=0;i--){
@@ -2203,11 +2552,11 @@ function progressHTML(){
   var prop=state.adjustment.proposal;
   if(prop||pr.autoAdjust!==false){
     h+='<section class="card"><h2>Diet check</h2>'+
-      '<p class="muted">Every 14 days the app compares your weight trend with the plan. '+
-      'Nothing changes without your tap.</p>';
+      '<p class="muted">Every 14 days the app compares your weight trend with the plan, '+
+      'using each day\'s adjusted target (base + activity). Nothing changes without your tap.</p>';
     if(prop){
       h+='<div class="notice '+(prop.delta?"":"good")+'"><strong>'+
-        (prop.delta?"Proposal: "+(prop.delta>0?"+":"−")+Math.abs(prop.delta)+" kcal/day → "+fmt(t.kcal+prop.delta)+" kcal":"No change proposed")+
+        (prop.delta?"Proposal: "+(prop.delta>0?"+":"−")+Math.abs(prop.delta)+" kcal/day → rest-day base "+fmt(t.kcal+prop.delta)+" kcal":"No change proposed")+
         '</strong><p style="margin:10px 0 0">'+esc(prop.reason)+'</p></div>';
       h+='<div class="profile-actions">'+(prop.delta?'<button class="btn primary" data-action="apply-adjust">Apply new target</button>':'')+
         '<button class="btn" data-action="keep-adjust">'+(prop.delta?"Keep current target":"OK")+'</button></div>';
@@ -2228,16 +2577,20 @@ function progressHTML(){
     '<div class="stat"><div class="sl">Avg protein</div><div class="sv">'+(ws.avgProtein?fmt(ws.avgProtein)+" g":"—")+'</div><div class="small muted">per day</div></div>'+
     '<div class="stat"><div class="sl">Avg weight</div><div class="sv">'+(ws.avgWeight?r1(ws.avgWeight)+" kg":"—")+'</div><div class="small muted">'+ws.weightDays+' weigh-in'+(ws.weightDays===1?"":"s")+'</div></div>'+
     '<div class="stat"><div class="sl">Streak</div><div class="sv">'+ws.streak+'</div><div class="small muted">logged days</div></div>'+
-    '</div></section>';
+    '</div>'+
+    (ws.actKcal?'<p class="muted" style="margin:16px 0 0">Activity added +'+fmt(ws.actKcal)+
+      ' kcal over '+ws.actDays+' day'+(ws.actDays===1?"":"s")+' this week.</p>':'')+
+    '</section>';
   var hist=Object.keys(state.days).filter(function(iso){return dayHasLog(state.days[iso]);})
     .sort().reverse().slice(0,30);
   if(hist.length){
     h+='<section class="card"><h2>History</h2><p class="muted">Tap a day to view or edit it.</p>';
     hist.forEach(function(iso){
-      var d=state.days[iso],e=eatenMacros(d);
+      var d=state.days[iso],e=eatenMacros(d),act=activityTotals(d);
       h+='<button class="btn histrow" data-action="goto-date" data-date="'+iso+'">'+
         '<span>'+prettyDate(iso)+' · '+parseISO(iso).toLocaleDateString("en-GB",{day:"numeric",month:"short"})+'</span>'+
         '<span class="small muted">'+(d.weight?r1(+d.weight)+" kg · ":"")+(e.kcal?fmt(e.kcal)+" kcal":"")+
+        (act.kcal?" · +"+fmt(act.kcal)+" activity":"")+
         '</span></button>';
     });
     h+='</section>';
@@ -2417,14 +2770,16 @@ function profileHTML(){
   var pr=state.profile,t=state.targets;
   var manual=t.mode==="manual"||pr.targetMode==="manual";
   var h='<h1 style="font-size:30px;margin:2px 0 20px">Profile</h1>';
-  h+='<section class="card"><h2>My target</h2>'+
-    '<p class="muted" style="margin-top:0">'+(manual?'Your own target.':'Calculated for you.')+'</p>'+
+  h+='<section class="card"><h2>My rest-day base target</h2>'+
+    '<p class="muted" style="margin-top:0">'+
+    (manual?'Your own rest-day base.':'Calculated from rest: BMR × 1.2, then your goal adjustment.')+
+    ' Add today\'s activity and your target grows. Protein does not change with activity.</p>'+
     '<div class="statgrid">'+
-    '<div class="stat"><div class="sl">Calories</div><div class="sv">'+fmt(t.kcal)+'</div><div class="small muted">kcal / day</div></div>'+
+    '<div class="stat"><div class="sl">Calories</div><div class="sv">'+fmt(t.kcal)+'</div><div class="small muted">kcal / rest day</div></div>'+
     '<div class="stat"><div class="sl">Protein</div><div class="sv">'+t.protein+' g</div><div class="small muted">per day</div></div>'+
-    '<div class="stat"><div class="sl">Carbs</div><div class="sv">'+t.carbs+' g</div><div class="small muted">per day</div></div>'+
-    '<div class="stat"><div class="sl">Fat</div><div class="sv">'+t.fat+' g</div><div class="small muted">per day</div></div></div>'+
-    (manual?'':'<p class="muted">Maintenance estimate '+fmt(t.tdee)+' kcal</p>')+
+    '<div class="stat"><div class="sl">Carbs</div><div class="sv">'+t.carbs+' g</div><div class="small muted">rest day</div></div>'+
+    '<div class="stat"><div class="sl">Fat</div><div class="sv">'+t.fat+' g</div><div class="small muted">rest day</div></div></div>'+
+    (manual?'':'<p class="muted">Rest-day maintenance estimate '+fmt(t.tdee)+' kcal (BMR × 1.2)</p>')+
     '<div class="profile-actions">'+
     '<button class="btn'+(manual?' primary':'')+'" data-action="edit-target">🎯 Edit my target</button>'+
     '<button class="btn'+(manual?'':' primary')+'" data-action="recalc-target">🧮 Recalculate for me</button></div>';
@@ -2460,7 +2815,7 @@ function profileHTML(){
     '<div id="publish-area">'+publishAreaHTML()+'</div></section>';
   h+=shareSectionHTML();
   h+='<section class="card"><h2>Backup</h2>'+
-    '<p class="muted">Your log, weight and my foods are saved only on this phone. Export a backup before changing phones.</p>'+
+    '<p class="muted">Your log, weight, activities and my foods are saved only on this phone. Export a backup before changing phones.</p>'+
     '<div class="profile-actions">'+
     '<button class="btn" data-action="export">Export backup</button>'+
     '<label class="btn" for="import-file" style="cursor:pointer">Import backup</label>'+
@@ -2476,13 +2831,14 @@ function helpHTML(){
   var h='<button class="quiet-btn" data-action="tab" data-tab="profile" style="text-align:left">← Profile</button>'+
    '<section class="card"><h2>How Food Log works</h2>'+
    '<ol class="steps">'+
-   '<li><b>Set up once — two options.</b> <b>🎯 I know my target:</b> enter your daily calories yourself (protein/carbs/fat optional — the app proposes a split you can change). Or <b>🧮 Calculate for me:</b> enter age, height, weight, activity, training and goal (only to calculate the target — you never log activity daily), and the app calculates your daily calories, protein, carbs and fat — showing every step. Switch any time in Profile with “Edit my target” / “Recalculate for me”; your log and foods stay.</li>'+
+   '<li><b>Set up once — two options, both rest-day base.</b> <b>🎯 I know my target:</b> enter your rest-day base calories yourself (protein/carbs/fat optional — the app proposes a split you can change). Or <b>🧮 Calculate for me:</b> enter only sex, age, height, weight and goal — no activity questions. It calculates BMR × 1.2 for normal daily living without exercise, then your goal adjustment, showing every step. <b>Rest-day base. Add today\'s activity and your target grows.</b> Switch any time in Profile; your log and foods stay.</li>'+
    '<li><b>Add what you eat.</b> Tap the big “＋ Add food” button and choose from <b>My foods</b> or <b>Shared by Ali</b> — Recent shows what you ate last, or search by name, brand or note (“AH” and “ah yogurt” both find Greek yogurt · AH). Then slide the orange line to your grams (0–500 g, or type more). Before you confirm, you see the energy, protein, carbs and fat, and what % of your day this food adds. On a shared food you can also tap “Save to my foods” to keep your own copy.</li>'+
    '<li><b>Read the scales.</b> The big card at the top shows your calories and % of target; below it, protein, carbs and fat. Protein turns green near 100%; calories and fat warn red over 100%.</li>'+
    '<li><b>Fix anything.</b> Tap an entry to change grams with the slider, duplicate or delete it. “Copy yesterday’s food” repeats all of yesterday’s foods in one tap. There are no separate meals — just one list for the day, in the order you added.</li>'+
    '<li><b>Add your foods yourself.</b> My foods starts empty — every food there is one you added. Tap “＋ Add my food”, give it a name, an optional <b>brand</b> (Greek yogurt · AH is a different food from Greek yogurt · Jumbo) and an optional <b>note</b> (for example “1 egg = 50 g”), and copy only four values per 100 g from the package: <b>energy (kcal), protein, carbs and fat (total)</b>. It is saved in My foods for good — edit or delete it any time in Profile.</li>'+
    '<li><b>Shared foods.</b> Your foods stay on your phone. Shared foods are published by Ali. Foods you register are private — nobody else sees them. Only Ali publishes foods into “Shared by Ali”, and everyone using the app can add those to their day.</li>'+
-   '<li><b>Log your weight</b> once a day in Progress — that is the only thing you register besides your food. No activity, steps or sleep to log.</li>'+
+   '<li><b>Add activity any time of day.</b> Tap “＋ Add activity” on Today: <b>Walking</b> (low, moderate or high speed + minutes, or enter steps — 10,000 steps ≈ 7.5 km ≈ 94 min at moderate speed), <b>Cross trainer</b> (minutes) or <b>Strength training</b> (light, moderate or heavy + minutes). Morning walk and evening training both count, and the target recalculates immediately. Extra kcal = (MET − 1) × your weight × hours — MET − 1 because resting burn is already in your base. The extra splits 75% to carbs and 25% to fat; <b>protein does not change with activity</b>. Tap an activity to edit or delete it; past days work the same with the date arrows.</li>'+
+   '<li><b>Log your weight</b> once a day in Progress. Your latest weight is used in the activity calculation.</li>'+
    '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating — also from your own manual target. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself, and you can turn auto-adjust off in Profile.</li>'+
    '</ol>'+
    '<p><b>Weighing food:</b> the values you enter are per 100 g as eaten — dry and cooked are very different, so enter the food the way you weigh it. Weigh oil, peanut butter, cheese, rice and pasta for the first 2 weeks — oil is the most common hidden calorie.</p>'+
@@ -2500,12 +2856,13 @@ function helpHTML(){
   h+='<section class="card"><h2>🧮 The calculation, in short</h2>'+
    '<ol class="steps">'+
    '<li><b>BMR</b> (resting calories) by Mifflin–St Jeor from sex, weight, height and age.</li>'+
-   '<li><b>Maintenance (TDEE)</b> = BMR × activity factor, from your job, steps and training — the app shows each part.</li>'+
+   '<li><b>Rest-day maintenance</b> = BMR × 1.2 for normal daily living without exercise. No activity is counted in your profile.</li>'+
+   '<li><b>Activity</b> is added each day: extra kcal = (MET − 1) × weight kg × hours. MET: walking low 2.8, moderate 3.5, high 5.0; cross trainer 7.0; strength light 3.5, moderate 5.0, heavy 6.0. Example: 92 kg, heavy strength 70 min → (6 − 1) × 92 × (70 ÷ 60) = 537 kcal. The extra splits 75% carbs, 25% fat; protein stays the same.</li>'+
    '<li><b>Goal:</b> lose fat −20% (max −750 kcal), recomposition −10% (max −400), maintain ±0, gain muscle +10% (max +400). Slow speed halves the change. Planned loss is capped near 1% of body weight per week, and calories never go under 1500 (female) / 1800 (male).</li>'+
-   '<li><b>Protein:</b> 2.2 g/kg target weight for losing/recomposition (or 2.6 g/kg lean mass if body fat % is known), 1.8 g/kg for gaining, 1.6 g/kg for maintaining.</li>'+
+   '<li><b>Protein:</b> 2.2 g/kg body weight for losing/recomposition, 1.8 g/kg for gaining, 1.6 g/kg for maintaining.</li>'+
    '<li><b>Fat:</b> 0.8 g/kg. <b>Carbs:</b> all remaining calories.</li>'+
-   '<li><b>Correction:</b> maintenance is an estimate. Your logged weight trend is the truth — that is why the 14-day check exists.</li>'+
-   '<li><b>Your own target:</b> only calories are required. Blank protein is proposed at about 2 g/kg body weight (capped at 40% of calories) or about 30% of calories without a weight; blank fat at about 25% of calories; blank carbs get the remaining calories. If your macros add up to a different kcal total, the calorie scale still uses the kcal you entered.</li>'+
+   '<li><b>Correction:</b> rest-day maintenance is an estimate. Your logged weight trend is the truth — that is why the 14-day check exists. It compares your eating with each day\'s adjusted target (base + activity).</li>'+
+   '<li><b>Your own target:</b> it is your rest-day base, and only calories are required. Blank protein is proposed at about 2 g/kg body weight (capped at 40% of calories) or about 30% of calories without a weight; blank fat at about 25% of calories; blank carbs get the remaining calories. If your macros add up to a different kcal total, the calorie scale still uses the kcal you entered.</li>'+
    '</ol>'+
    '<p class="small muted">General guidance, not medical advice. Adults only. If you are pregnant, have an '+
    'eating-disorder history, diabetes, or use medication that affects weight, talk to a professional first.</p>'+
@@ -2548,13 +2905,14 @@ function handleImportFile(file){
       s=migrateState(s); /* old meal-builder backups convert the same way */
       pendingImport=s;
       var days=Object.keys(s.days).length;
-      var entries=0,weights=0;
+      var entries=0,weights=0,activities=0;
       Object.keys(s.days).forEach(function(d){
         entries+=(s.days[d].entries||[]).length;
+        activities+=(s.days[d].activities||[]).length;
         if(s.days[d].weight)weights++;
       });
       showModal('<h2>Import backup?</h2><p>This backup contains <b>'+days+' days</b>, <b>'+
-        entries+' food entries</b> and <b>'+weights+' weigh-ins</b>'+(s.profile&&s.profile.name?' for <b>'+esc(s.profile.name)+'</b>':'')+
+        entries+' food entries</b>, <b>'+activities+' activities</b> and <b>'+weights+' weigh-ins</b>'+(s.profile&&s.profile.name?' for <b>'+esc(s.profile.name)+'</b>':'')+
         '.</p><p class="amber"><b>It replaces everything currently in the app on this phone.</b></p>'+
         '<div class="row"><button class="btn primary" data-action="import-confirm">Yes, replace my data</button>'+
         '<button class="btn" data-action="modal-close">Cancel</button></div>');
@@ -2563,7 +2921,7 @@ function handleImportFile(file){
   reader.readAsText(file);
 }
 function showModal(html){ui.modal=html;renderOverlay();}
-function closeModal(){ui.modal=null;ui.picker=null;ui.amount=null;pendingImport=null;renderOverlay();}
+function closeModal(){ui.modal=null;ui.picker=null;ui.amount=null;ui.activity=null;pendingImport=null;renderOverlay();}
 function renderOverlay(){
   var o=document.getElementById("overlay");
   var toastEl=o.querySelector(".toast");
@@ -2614,6 +2972,14 @@ document.addEventListener("input",function(ev){
     if(list)list.innerHTML=foodListHTML();
     return;
   }
+  if(el.id==="act-slider"&&ui.activity){
+    ui.activity.minutes=+el.value;updateActivityUI();return;}
+  if(el.id==="act-minutes"&&ui.activity){
+    ui.activity.minutes=el.value;updateActivityUI();return;}
+  if(el.id==="act-steps"&&ui.activity){
+    ui.activity.steps=el.value;updateActivityUI();return;}
+  if(el.id==="act-weight"&&ui.activity){
+    ui.activity.weightInput=el.value;updateActivityUI();return;}
   if(el.id==="amount-slider"&&ui.amount){
     ui.amount.grams=+el.value;ui.amount.gramsInvalid=false;updateAmountUI();return;
   }
@@ -2728,20 +3094,20 @@ document.addEventListener("click",function(ev){
       toast("Target saved: "+fmt(state.targets.kcal)+" kcal/day — log history kept");break;}
 
     case "wiz-next":{
-      var part=ui.wizStep===1?"about":ui.wizStep===2?"activity":"goal";
+      var part=ui.wizStep===1?"about":"goal";
       readProfileForm(ui.wiz,"w-",part);
       if(ui.wizStep===1){
-        var errs=validateProfile(Object.assign(defaultProfile(),ui.wiz,{trainDays:3}));
-        var aboutErrs=errs.filter(function(e){return /age|height|weight|body fat/i.test(e);});
+        var errs=validateProfile(ui.wiz);
+        var aboutErrs=errs;
         if(aboutErrs.length){toast(aboutErrs[0]);break;}
       }
-      if(ui.wizStep===3){
+      if(ui.wizStep===2){
         var errs2=validateProfile(ui.wiz);
         if(errs2.length){toast(errs2[0]);break;}
       }
-      ui.wizStep=Math.min(4,ui.wizStep+1);window.scrollTo(0,0);render();break;}
+      ui.wizStep=Math.min(3,ui.wizStep+1);window.scrollTo(0,0);render();break;}
     case "wiz-back":{
-      var part2=ui.wizStep===2?"activity":ui.wizStep===3?"goal":null;
+      var part2=ui.wizStep===2?"goal":null;
       if(part2)readProfileForm(ui.wiz,"w-",part2);
       ui.wizStep=Math.max(1,ui.wizStep-1);window.scrollTo(0,0);render();break;}
     case "wiz-start":{
@@ -2962,6 +3328,92 @@ document.addEventListener("click",function(ev){
       if(y){var n=copyEntries(y,day);save();render();
         toast("Copied "+n+" food"+(n===1?"":"s")+" from "+
           (ui.date===todayISO()?"yesterday":"the previous day"));}
+      break;}
+    case "open-activity":openActivityFlow();break;
+    case "act-guard-rest":
+      state.activityBase="rest";save();showModal(activityTypeHTML());break;
+    case "act-guard-includes":
+      state.activityBase="includes";save();showModal(activityIncludesHTML());break;
+    case "act-includes-edit":
+      closeModal();ui.tab="profile";startManualEdit();window.scrollTo(0,0);render();break;
+    case "act-includes-recalc":
+      closeModal();ui.tab="profile";ui.profileMode="calc";window.scrollTo(0,0);render();break;
+    case "act-includes-rest-now":
+      state.activityBase="rest";save();showModal(activityTypeHTML());break;
+    case "act-type":
+      ui.activity=newActivityDraft(el.dataset.type);
+      showModal(activityFormHTML());break;
+    case "act-level":
+      if(ui.activity){ui.activity.level=el.dataset.level;
+        showModal(activityFormHTML());}break;
+    case "act-mode":
+      if(ui.activity){ui.activity.mode=el.dataset.mode;
+        if(ui.activity.mode==="steps")ui.activity.level="moderate";
+        showModal(activityFormHTML());}break;
+    case "act-preset-min":
+      if(ui.activity){ui.activity.minutes=+el.dataset.minutes;updateActivityUI();}break;
+    case "act-preset-steps":
+      if(ui.activity){ui.activity.steps=+el.dataset.steps;
+        var si=document.getElementById("act-steps");if(si)si.value=ui.activity.steps;
+        updateActivityUI();}break;
+    case "act-step":
+      if(ui.activity){
+        var cur=Math.round(parseNum(ui.activity.minutes))||0;
+        ui.activity.minutes=clamp(cur+(+el.dataset.delta),0,600);
+        updateActivityUI();}break;
+    case "act-back":
+      if(ui.activity&&ui.activity.id){closeModal();render();}
+      else{ui.activity=null;showModal(activityTypeHTML());}
+      break;
+    case "edit-activity":{
+      day=currentDay();
+      var ea=(day.activities||[]).filter(function(x){return x.id===el.dataset.id;})[0];
+      if(!ea)break;
+      ui.activity={id:ea.id,type:ea.type,level:ea.level,
+        mode:ea.steps?"steps":"minutes",minutes:ea.minutes,
+        steps:ea.steps||10000,weightInput:ea.weightKg||"",invalid:false};
+      showModal(activityFormHTML());break;}
+    case "act-confirm":{
+      if(!ui.activity)break;
+      var ac=activityDraftCalc();
+      if(!ac.valid){toast(ac.error);break;}
+      day=currentDay();
+      day.activities=day.activities||[];
+      var isEdit=!!ui.activity.id;
+      var act={id:ui.activity.id||uid(),type:ui.activity.type,level:ac.level,
+        minutes:ac.minutes,met:ac.met,weightKg:r1(ac.weightKg),kcal:ac.kcal};
+      if(ac.steps)act.steps=ac.steps;
+      if(isEdit){
+        var idx=day.activities.findIndex(function(x){return x.id===act.id;});
+        if(idx>=0){if(day.activities[idx].time)act.time=day.activities[idx].time;
+          day.activities[idx]=act;}
+        else day.activities.push(act);
+      }else{
+        if(ui.date===todayISO())act.time=nowTime();
+        day.activities.push(act);
+      }
+      if(!ac.weightKnown){
+        /* asked once in the form; saved as today's weight */
+        var todayDay=getDay(todayISO(),true);
+        if(todayDay)todayDay.weight=String(r1(ac.weightKg));
+        if(state.profile&&isBlankVal(state.profile.weight))
+          state.profile.weight=String(r1(ac.weightKg));
+      }
+      save();
+      var eff=effectiveTarget(day);
+      closeModal();render();
+      toast((isEdit?"Activity saved":"Added "+activityTitle(act))+
+        " · +"+fmt(act.kcal)+" kcal — target now "+fmt(eff.kcal)+" kcal");
+      break;}
+    case "act-delete":{
+      if(!ui.activity||!ui.activity.id)break;
+      day=currentDay();
+      var da=(day.activities||[]).filter(function(x){return x.id===ui.activity.id;})[0];
+      day.activities=(day.activities||[]).filter(function(x){
+        return x.id!==ui.activity.id;});
+      save();closeModal();render();
+      toast("Deleted "+(da?activityTitle(da):"activity")+
+        " — target now "+fmt(effectiveTarget(day).kcal)+" kcal");
       break;}
     case "copy-summary":{
       if(!state.profile){toast("Set up your profile first");break;}
