@@ -334,7 +334,7 @@ var LS_KEY = "dietBuilderByAli.v1";
 var LS_SHARED_CACHE = "foodLogByAli.sharedFoods.v1";
 var LS_ADMIN_CODE = "foodLogByAli.adminCode.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
-var VERSION = "27 Dec 2026 · Food Log by Ali · Food notes";
+var VERSION = "27 Dec 2026 · Food Log by Ali · Published check fix";
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -1187,6 +1187,10 @@ function saveCustomFood(v,editingId){
   var food=editingId?state.customFoods.filter(function(x){return x.id===editingId;})[0]:null;
   if(!food){food={id:"custom-"+Date.now()+"-"+Math.floor(Math.random()*1000000000)};
     state.customFoods.push(food);}
+  /* Editing never loses the published link: the shared id survives any
+     change to name, brand, note or values, so the food stays
+     "Published ✓" and the edit is sent with "Update shared". */
+  var keepSharedId=food.sharedId;
   food.name=v.name.trim();
   food.brand=cleanBrand(v.brand);
   var foodNote=cleanNote(v.note);
@@ -1194,6 +1198,7 @@ function saveCustomFood(v,editingId){
   food.k=parseNum(v.k);food.p=parseNum(v.p);food.c=parseNum(v.c);food.f=parseNum(v.f);
   ["category","categories","fibre","nutrients","thumb","tags",
    "vegetarian","vegan"].forEach(function(k){delete food[k];});
+  if(keepSharedId)food.sharedId=keepSharedId;
   save();
   return{food:food,warning:check.warning};
 }
@@ -1297,15 +1302,40 @@ function foodKey(name,brand){
 }
 function sharedMatchFor(cf,list){
   list=list||sharedState.foods;
-  if(cf.sharedId){
-    var byId=list.filter(function(f){return f.sharedId===String(cf.sharedId);})[0];
-    if(byId)return byId;
-  }
+  /* A linked food is matched by its shared id only — never by name.
+     Renaming it to match a different shared food must not steal that
+     food's link or overwrite it; "Update shared" PUTs to its own id. */
+  if(cf.sharedId)
+    return list.filter(function(f){return f.sharedId===String(cf.sharedId);})[0]||null;
   var key=foodKey(cf.name,cf.brand);
   return list.filter(function(f){return foodKey(f.name,f.brand)===key;})[0]||null;
 }
+/* Foods published before their link was saved (or edited while the check
+   was missing) recover it: a My food matching a shared food by
+   name+brand adopts that shared id, so "Published ✓" returns on
+   load/fetch without republishing. One My food owns a shared id. */
+function relinkSharedFoods(){
+  if(!sharedState.foods.length)return;
+  var owned={},changed=false;
+  (state.customFoods||[]).forEach(function(cf){
+    if(cf.sharedId)owned[String(cf.sharedId)]=true;});
+  (state.customFoods||[]).forEach(function(cf){
+    if(cf.sharedId)return;
+    var key=foodKey(cf.name,cf.brand);
+    var match=sharedState.foods.filter(function(f){
+      return foodKey(f.name,f.brand)===key;})[0];
+    if(match&&!owned[match.sharedId]){
+      cf.sharedId=match.sharedId;owned[match.sharedId]=true;changed=true;}
+  });
+  if(changed)save();
+}
 function sameValues(cf,shared){
-  return cleanNote(cf.note)===cleanNote(shared.note)&&
+  /* name and brand count too: renaming a published food is an edit
+     that "Update shared" must send, not a silent no-op */
+  return String(cf.name||"").replace(/\s+/g," ").trim()===
+      String(shared.name||"").replace(/\s+/g," ").trim()&&
+    cleanBrand(cf.brand)===cleanBrand(shared.brand)&&
+    cleanNote(cf.note)===cleanNote(shared.note)&&
     Math.abs(numOr(cf.k)-shared.k)<0.001&&
     Math.abs(numOr(cf.p)-shared.p)<0.001&&
     Math.abs(numOr(cf.c)-shared.c)<0.001&&
@@ -1348,6 +1378,7 @@ function fetchSharedFoods(force){
       sharedState.fetchedAt=new Date().toISOString();
       sharedState.error=false;
       saveSharedCache();
+      relinkSharedFoods(); /* published checks return, even after edits */
       return true;
     })
     .catch(function(){
@@ -1421,19 +1452,21 @@ function notePublished(cf,result,working){
    "published" | "updated" | "skipped" | "wrong-code" | "failed". */
 function publishOne(cf,working){
   var match=sharedMatchFor(cf,working);
-  if(match&&sameValues(cf,match)){
-    if(match.sharedId.indexOf("pending-")!==0)cf.sharedId=match.sharedId;
-    return Promise.resolve("skipped");
-  }
-  var method=match?"PUT":"POST";
-  var targetId=match?match.sharedId:null;
-  return publishRequest(method,targetId,cf).then(function(result){
+  if(match&&!cf.sharedId&&match.sharedId.indexOf("pending-")!==0)
+    cf.sharedId=match.sharedId; /* adopt the link found by name+brand */
+  if(match&&sameValues(cf,match)){save();return Promise.resolve("skipped");}
+  /* A linked food always updates its own shared id (PUT), even when the
+     shared list has not loaded or the food was renamed — no duplicate. */
+  var linkedId=(cf.sharedId&&String(cf.sharedId).indexOf("pending-")!==0)?
+    String(cf.sharedId):null;
+  var method=linkedId?"PUT":"POST";
+  return publishRequest(method,linkedId,cf).then(function(result){
     if(result.status===404&&method==="PUT"){
       return publishRequest("POST",null,cf).then(function(retry){
         return finishPublish(cf,retry,working,false);
       });
     }
-    return finishPublish(cf,result,working,!!match);
+    return finishPublish(cf,result,working,!!linkedId);
   }).catch(function(){return "failed";});
 }
 function finishPublish(cf,result,working,wasUpdate){
@@ -1497,9 +1530,12 @@ function unpublishFood(cfId){
   var cf=(state.customFoods||[]).filter(function(x){return x.id===cfId;})[0];
   if(!cf||!adminCode()||ui.publishing)return;
   var match=sharedMatchFor(cf);
-  if(!match)return;
+  /* unpublish by the food's own shared id, even after an edit or when
+     the shared list has not loaded */
+  var targetId=match?match.sharedId:(cf.sharedId?String(cf.sharedId):null);
+  if(!targetId)return;
   ui.publishing=cfId;refreshSharedUI();
-  publishRequest("DELETE",match.sharedId,null).then(function(result){
+  publishRequest("DELETE",targetId,null).then(function(result){
     ui.publishing=null;
     if(result.status===401||result.status===403){
       refreshSharedUI();wrongCodeModal();return;
@@ -1510,6 +1546,11 @@ function unpublishFood(cfId){
       return;
     }
     delete cf.sharedId;save();
+    /* drop it from the cached shared list at once, so a failed refresh
+       cannot bring the published check back by name match */
+    sharedState.foods=sharedState.foods.filter(function(f){
+      return f.sharedId!==targetId;});
+    saveSharedCache();
     fetchSharedFoods(true).then(function(){
       refreshSharedUI();
       toast("Unpublished — your copy stays in My foods");
@@ -2217,16 +2258,20 @@ function progressHTML(){
 function publishControlsHTML(cf){
   if(!adminCode())return ""; /* no code on this phone: no publish UI */
   var match=sharedMatchFor(cf);
+  /* Published state comes from the food's shared link, not from its
+     values still matching: editing a published food keeps
+     "Published ✓" and adds "Update shared" until the edit is sent. */
+  var linked=!!(match||(cf.sharedId&&
+    String(cf.sharedId).indexOf("pending-")!==0));
   var busy=!!ui.publishing;
   var h='<div class="publishrow">';
-  if(match&&sameValues(cf,match))
-    h+='<span class="published-ok">Published ✓</span>';
-  else
+  if(linked)h+='<span class="published-ok">Published ✓</span>';
+  if(!linked||!match||!sameValues(cf,match))
     h+='<button class="btn small" data-action="publish-food" data-id="'+esc(cf.id)+'"'+
       (busy?" disabled":"")+'>'+
       (ui.publishing===cf.id||ui.publishing==="all"?"Publishing…":
-        (match?"Update shared":"Publish"))+'</button>';
-  if(match)
+        (linked?"Update shared":"Publish"))+'</button>';
+  if(linked)
     h+='<button class="btn small danger" data-action="unpublish-food" data-id="'+
       esc(cf.id)+'"'+(busy?" disabled":"")+'>Unpublish</button>';
   return h+'</div>';
@@ -2766,14 +2811,22 @@ document.addEventListener("click",function(ev){
     case "save-shared-to-my":{
       if(!ui.amount||!ui.amount.food.shared)break;
       var sf=ui.amount.food;
-      var exists=(state.customFoods||[]).some(function(x){
-        return foodKey(x.name,x.brand)===foodKey(sf.name,sf.brand);});
-      if(exists){toast("Already in my foods");break;}
+      var existing=(state.customFoods||[]).filter(function(x){
+        return foodKey(x.name,x.brand)===foodKey(sf.name,sf.brand);})[0];
+      /* keep the shared link on the saved copy (one My food owns it),
+         so its published check is there from the start */
+      var linkOwned=(state.customFoods||[]).some(function(x){
+        return sf.sharedId&&x.sharedId===sf.sharedId;});
+      if(existing){
+        if(!existing.sharedId&&sf.sharedId&&!linkOwned){
+          existing.sharedId=sf.sharedId;save();}
+        toast("Already in my foods");break;}
       state.customFoods=state.customFoods||[];
       var savedFood={id:"custom-"+Date.now()+"-"+
         Math.floor(Math.random()*1000000000),
         name:sf.name,brand:cleanBrand(sf.brand),
         k:sf.k,p:sf.p,c:sf.c,f:sf.f};
+      if(sf.sharedId&&!linkOwned)savedFood.sharedId=sf.sharedId;
       var sfNote=cleanNote(sf.note);if(sfNote)savedFood.note=sfNote;
       state.customFoods.push(savedFood);
       save();
@@ -2990,7 +3043,9 @@ document.addEventListener("click",function(ev){
     case "export":exportBackup();break;
     case "import-confirm":{
       if(pendingImport){
-        state=pendingImport;save();closeModal();
+        state=pendingImport;save();
+        relinkSharedFoods(); /* an old backup regains its published checks */
+        closeModal();
         ui.tab="today";ui.date=todayISO();ui.wiz=null;ui.wizMode=null;
         ui.wizStep=1;ui.profileMode=null;render();
         toast("Backup imported");
@@ -3036,6 +3091,7 @@ function editTotalsHTML(en){
 }
 
 loadSharedCache();
+relinkSharedFoods(); /* cached shared list restores published checks at once */
 evaluateAdjustment(false);
 render();
 fetchSharedFoods(false); /* fresh shared list; cached one already shows */
