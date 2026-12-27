@@ -346,6 +346,14 @@ details summary{min-height:52px;display:flex;align-items:center;font-weight:800;
 .sync-status.pending,.sync-status.offline{color:var(--amber)}
 .sync-status.failed{color:#ff8a7d}
 input.code-input{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:18px}
+.myfoods-h{margin:0}
+.myfoods-toggle{display:flex;width:100%;min-height:56px;align-items:center;
+  justify-content:space-between;gap:12px;background:none;border:0;padding:2px 0;
+  text-align:left;color:var(--text);font-size:23px;font-weight:800;line-height:1.15}
+.myfoods-toggle:focus-visible{outline:2px solid var(--orange);outline-offset:2px;border-radius:10px}
+.myfoods-toggle .chev{flex:none;color:var(--orange2);font-size:24px;transition:transform .18s}
+.myfoods-toggle .chev.open{transform:rotate(90deg)}
+.myfoods-search{margin:2px 0 8px}
 </style>
 </head>
 <body>
@@ -372,10 +380,10 @@ var LS_SYNC_META = "foodLogByAli.syncMeta.v1";
 var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
 var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
-var VERSION = "27 Dec 2026 · Food Log by Ali · Cloud backup";
+var VERSION = "27 Dec 2026 · Food Log by Ali · My foods dropdown";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612271745;
+var BUILD_ID = 202612271754;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -439,7 +447,8 @@ var state=loadState();
 var ui={tab:"today",date:todayISO(),wizStep:1,wiz:null,wizMode:null,profileMode:null,
   profileDraftVals:null,modal:null,toastTimer:null,
   picker:null,amount:null,editingCustomId:null,customReturn:false,publishing:null,
-  restoringShared:null,activity:null,cloudBusy:null};
+  restoringShared:null,activity:null,cloudBusy:null,
+  myFoodsOpen:null,myFoodsQuery:""};
 
 function loadState(){
   try{var raw=localStorage.getItem(LS_KEY);if(!raw)return emptyState();
@@ -1484,6 +1493,8 @@ function refreshSharedUI(){
   if(list&&ui.picker&&!ui.amount)list.innerHTML=foodListHTML();
   var mine=document.getElementById("my-foods-list");
   if(mine)mine.innerHTML=myFoodsListHTML();
+  var mfCount=document.getElementById("my-foods-count");
+  if(mfCount)mfCount.textContent="("+(state.customFoods||[]).length+")";
   var pub=document.getElementById("publish-area");
   if(pub)pub.innerHTML=publishAreaHTML();
 }
@@ -3203,10 +3214,53 @@ function publishControlsHTML(cf){
       esc(cf.id)+'"'+(busy?" disabled":"")+'>Unpublish</button>';
   return h+'</div>';
 }
+/* Profile "My foods" is a drop-down: collapsed by default when the list
+   is long (>5 foods), expanded when short. The user's tap is remembered
+   for the session (ui.myFoodsOpen); null means "use the default". */
+function myFoodsIsOpen(){
+  if(ui.myFoodsOpen!==null)return ui.myFoodsOpen;
+  return (state.customFoods||[]).length<=5;
+}
+function myFoodsSectionHTML(){
+  var count=(state.customFoods||[]).length;
+  var open=myFoodsIsOpen();
+  var h='<section class="card" id="my-foods-section">'+
+    '<h2 class="myfoods-h"><button type="button" class="myfoods-toggle" '+
+    'data-action="toggle-my-foods" aria-expanded="'+(open?"true":"false")+'" '+
+    'aria-controls="my-foods-body">'+
+    '<span>My foods <span class="muted" id="my-foods-count">('+count+')</span></span>'+
+    '<span class="chev'+(open?" open":"")+'" aria-hidden="true">▸</span>'+
+    '</button></h2>'+
+    '<div class="profile-actions"><button class="btn primary" '+
+    'data-action="open-custom-form">+ Add my food</button></div>';
+  if(open){
+    h+='<div id="my-foods-body">'+
+      '<p class="muted">Foods you added yourself, per 100 g. '+
+      'Your foods are private to you. Shared foods are published by Ali.</p>';
+    if(count>5)
+      h+='<input type="search" id="my-foods-search" class="myfoods-search" '+
+        'placeholder="Search my foods…" value="'+esc(ui.myFoodsQuery)+'" '+
+        'autocomplete="off" aria-label="Search my foods by name, brand or note">';
+    h+='<div id="my-foods-list">'+myFoodsListHTML()+'</div></div>';
+  }
+  return h+'</section>';
+}
 function myFoodsListHTML(){
-  var cfs=state.customFoods||[];
+  var cfs=(state.customFoods||[]).slice().sort(function(a,b){
+    var byName=String(a.name||"").localeCompare(String(b.name||""),
+      undefined,{sensitivity:"base"});
+    if(byName)return byName;
+    return cleanBrand(a.brand).localeCompare(cleanBrand(b.brand),
+      undefined,{sensitivity:"base"});
+  });
   if(!cfs.length)return '<p class="muted">No foods yet. Add your first food.</p>';
-  return cfs.map(function(cf){
+  var query=cfs.length>5?String(ui.myFoodsQuery||"").trim():"";
+  var shown=query?searchFoods(query,cfs):cfs;
+  if(!shown.length)
+    return '<p class="muted">No foods match “'+esc(query)+'”.</p>'+
+      '<button class="quiet-btn" data-action="clear-my-foods-search" '+
+      'style="text-align:left;padding-left:0">Show all my foods</button>';
+  return shown.map(function(cf){
     return '<div style="padding:16px 0;border-bottom:1px solid var(--line)">'+
       '<strong>'+esc(cf.name)+'</strong>'+brandHTML(cf.brand)+
       noteLineHTML(cf.note)+
@@ -3225,7 +3279,7 @@ function publishAreaHTML(){
       'style="text-align:left;padding-left:0">Publish shared foods (Ali) ›</button>';
   var hasFoods=(state.customFoods||[]).length>0;
   return '<p class="muted" style="margin-top:0">Publishing is on for this phone. '+
-    'Use Publish / Update / Unpublish under each of your foods above, '+
+    'Use Publish / Update / Unpublish under each of your foods in My foods, '+
     'or publish them all at once.</p>'+
     '<div class="profile-actions">'+
     '<button class="btn primary" data-action="restore-shared"'+
@@ -3403,11 +3457,7 @@ function profileHTML(){
     ' Auto-adjust check every 14 days</label></div>'+
     '<p class="small muted">May propose ±150 kcal from your weight trend. '+
     'Nothing changes without your tap.</p></section>';
-  h+='<section class="card"><h2>My foods</h2>'+
-    '<p class="muted">Foods you added yourself, per 100 g. '+
-    'Your foods are private to you. Shared foods are published by Ali.</p>'+
-    '<div id="my-foods-list">'+myFoodsListHTML()+'</div>'+
-    '<div class="profile-actions"><button class="btn primary" data-action="open-custom-form">+ Add my food</button></div></section>';
+  h+=myFoodsSectionHTML();
   h+='<section class="card"><h2>Shared by Ali</h2>'+
     '<p class="muted">Shared foods appear for everyone in Add food. '+
     'Only Ali can publish them.</p>'+
@@ -3576,6 +3626,12 @@ document.addEventListener("input",function(ev){
   if(el.id&&el.id.indexOf("cf-")===0){updateCustomWarning();return;}
   if(el.id&&el.id.indexOf("pm-")===0){updateManualLive("pm-");return;}
   if(el.id&&el.id.indexOf("m-")===0){updateManualLive("m-");return;}
+  if(el.id==="my-foods-search"){
+    ui.myFoodsQuery=el.value;
+    var mineList=document.getElementById("my-foods-list");
+    if(mineList)mineList.innerHTML=myFoodsListHTML();
+    return;
+  }
   if(el.id==="food-search"&&ui.picker){
     ui.picker.query=el.value;
     var list=document.getElementById("food-list");
@@ -3660,6 +3716,10 @@ document.addEventListener("click",function(ev){
     case "date-today":ui.date=todayISO();render();break;
     case "goto-date":ui.date=el.dataset.date;ui.tab="today";window.scrollTo(0,0);render();break;
     case "goto-profile":ui.tab="profile";window.scrollTo(0,0);render();break;
+    case "toggle-my-foods":ui.myFoodsOpen=!myFoodsIsOpen();render();break;
+    case "clear-my-foods-search":{ui.myFoodsQuery="";render();
+      var mfSearch=document.getElementById("my-foods-search");
+      if(mfSearch)mfSearch.focus();break;}
     case "wiz-choose":{
       if(!ui.wiz)ui.wiz=defaultProfile();
       var cname=document.getElementById("choice-name");
@@ -4089,6 +4149,7 @@ document.addEventListener("click",function(ev){
         showModal(amountHTML());
         toast("Saved "+displayName(saved.name,saved.brand)+" — now choose grams");
       }else{
+        ui.myFoodsOpen=true;ui.myFoodsQuery="";
         closeModal();render();
         toast("Saved "+displayName(saved.name,saved.brand));
       }
