@@ -301,6 +301,12 @@ details summary{min-height:52px;display:flex;align-items:center;font-weight:800;
 .publishrow{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}
 .published-ok{color:var(--green);font-weight:800;font-size:15px}
 .shared-note{color:var(--muted);font-size:14px;margin:2px 0 8px}
+.shared-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:18px 0 4px}
+.shared-head h3{font-size:19px;margin:0}
+.save-all-btn{min-height:44px;padding:8px 2px;border:0;background:none;color:var(--orange2);
+  font-weight:800;text-align:right}
+.save-all-btn:disabled{opacity:.45;cursor:default}
+.backup-reminder{color:var(--amber);font-weight:750;margin:0 0 14px}
 .share-section{text-align:center}
 .share-section h2{text-align:left}
 .share-section .share-intro{text-align:left;margin-top:0}
@@ -350,8 +356,13 @@ details summary{min-height:52px;display:flex;align-items:center;font-weight:800;
 var LS_KEY = "dietBuilderByAli.v1";
 var LS_SHARED_CACHE = "foodLogByAli.sharedFoods.v1";
 var LS_ADMIN_CODE = "foodLogByAli.adminCode.v1";
+var LS_LAST_EXPORT = "foodLogByAli.lastExport.v1";
+var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
-var VERSION = "27 Dec 2026 · Food Log by Ali · Activity button";
+var VERSION = "27 Dec 2026 · Food Log by Ali · Restore + auto-update";
+/* Machine-sortable companion to VERSION for the silent update check.
+   Increase this number on every published update. */
+var BUILD_ID = 202612271711;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -415,7 +426,7 @@ var state=loadState();
 var ui={tab:"today",date:todayISO(),wizStep:1,wiz:null,wizMode:null,profileMode:null,
   profileDraftVals:null,modal:null,toastTimer:null,
   picker:null,amount:null,editingCustomId:null,customReturn:false,publishing:null,
-  activity:null};
+  restoringShared:null,activity:null};
 
 function loadState(){
   try{var raw=localStorage.getItem(LS_KEY);if(!raw)return emptyState();
@@ -1349,7 +1360,8 @@ function updateCustomWarning(){
    uploads anything. Publishing needs Ali's admin code, kept in its own
    localStorage key on his phone only — never in state, never in backups.
    The shared list is cached on the phone so logging works offline. */
-var sharedState={foods:[],fetchedAt:null,loading:false,error:false,lastAttempt:0};
+var sharedState={foods:[],fetchedAt:null,loading:false,error:false,lastAttempt:0,
+  promise:null};
 function sanitizeSharedFood(raw){
   if(!raw||typeof raw!=="object")return null;
   var sid=String(raw.id==null?"":raw.id);
@@ -1464,11 +1476,11 @@ function refreshSharedUI(){
 function fetchSharedFoods(force){
   if(typeof fetch!=="function")return Promise.resolve(false);
   var now=Date.now();
-  if(sharedState.loading)return Promise.resolve(false);
+  if(sharedState.loading&&sharedState.promise)return sharedState.promise;
   if(!force&&now-sharedState.lastAttempt<60000)return Promise.resolve(false);
   sharedState.lastAttempt=now;
   sharedState.loading=true;
-  return fetch(SHARED_API,{method:"GET",headers:{"Accept":"application/json"}})
+  sharedState.promise=fetch(SHARED_API,{method:"GET",headers:{"Accept":"application/json"}})
     .then(function(res){
       if(!res.ok)throw new Error("shared fetch "+res.status);
       return res.json();
@@ -1487,9 +1499,11 @@ function fetchSharedFoods(force){
     })
     .then(function(ok){
       sharedState.loading=false;
+      sharedState.promise=null;
       refreshSharedUI();
       return ok;
     });
+  return sharedState.promise;
 }
 function sharedNoteHTML(){
   if(sharedState.error&&sharedState.foods.length&&sharedState.fetchedAt){
@@ -1505,6 +1519,70 @@ function sharedNoteHTML(){
   if(sharedState.loading&&!sharedState.foods.length)
     return '<p class="shared-note">Loading shared foods…</p>';
   return "";
+}
+/* Recovery: copy the whole Shared by Ali list into My foods in one tap.
+   A food already present by shared id is skipped; one present by
+   name+brand adopts the shared link instead of becoming a duplicate.
+   Existing local edits are never overwritten. Brand, note and values
+   on newly copied foods are exactly the shared ones. */
+function copySharedFoodsToMyFoods(){
+  state.customFoods=state.customFoods||[];
+  var result={added:0,relinked:0,skipped:0,total:sharedState.foods.length};
+  sharedState.foods.forEach(function(shared,index){
+    var byId=state.customFoods.filter(function(cf){
+      return cf.sharedId&&String(cf.sharedId)===shared.sharedId;})[0];
+    if(byId){result.skipped++;return;}
+    var key=foodKey(shared.name,shared.brand);
+    var sameName=state.customFoods.filter(function(cf){
+      return foodKey(cf.name,cf.brand)===key;});
+    var relink=sameName.filter(function(cf){return !cf.sharedId;})[0];
+    if(relink){
+      relink.sharedId=shared.sharedId;
+      result.relinked++;
+      return;
+    }
+    if(sameName.length){result.skipped++;return;}
+    var copy={id:"custom-"+Date.now().toString(36)+"-"+index+"-"+
+        Math.floor(Math.random()*1000000000).toString(36),
+      name:shared.name,brand:cleanBrand(shared.brand),
+      k:shared.k,p:shared.p,c:shared.c,f:shared.f,
+      sharedId:shared.sharedId};
+    var note=cleanNote(shared.note);
+    if(note)copy.note=note;
+    state.customFoods.push(copy);
+    result.added++;
+  });
+  if(result.added||result.relinked)save();
+  return result;
+}
+function restoreSharedFoods(mode){
+  if(ui.restoringShared)return;
+  ui.restoringShared=mode;
+  refreshSharedUI();
+  /* Fetch first so recovery uses the complete current shared list;
+     offline, the cached list on this phone is used instead. */
+  fetchSharedFoods(true).then(function(){
+    ui.restoringShared=null;
+    if(!sharedState.foods.length){
+      refreshSharedUI();
+      toast(sharedState.error?
+        "Could not load shared foods — check internet and try again":
+        "No shared foods yet");
+      return;
+    }
+    var result=copySharedFoodsToMyFoods();
+    refreshSharedUI();
+    var foodWord=result.added===1?"food":"foods";
+    if(mode==="restore"){
+      toast("Restored "+result.added+" "+foodWord+
+        (result.relinked?" · "+result.relinked+" relinked":"")+
+        (!result.added&&!result.relinked?" — already in My foods":""));
+    }else{
+      toast("Saved "+result.added+" "+foodWord+" to My foods"+
+        (result.relinked?" · "+result.relinked+" relinked":"")+
+        (!result.added&&!result.relinked?" — already there":""));
+    }
+  });
 }
 function publishPayload(cf){
   return{name:String(cf.name||"").trim(),brand:cleanBrand(cf.brand),
@@ -2250,6 +2328,14 @@ function foodRowHTML(food,recents){
     '<span class="fkcal">'+fmt(food.k)+' kcal<span>per 100 g</span></span>'+
     '<span class="chev" style="color:var(--muted);font-size:20px">›</span></button>';
 }
+function sharedHeaderHTML(){
+  return '<div class="shared-head"><h3>Shared by Ali</h3>'+
+    (sharedState.foods.length?
+      '<button class="save-all-btn" data-action="save-all-shared"'+
+      (ui.restoringShared?" disabled":"")+'>'+
+      (ui.restoringShared==="save-all"?"Saving…":"Save all to my foods")+
+      '</button>':'')+'</div>';
+}
 function foodListHTML(){
   var pk=ui.picker;
   var mine=allFoods(),shared=sharedFoods();
@@ -2270,7 +2356,7 @@ function foodListHTML(){
       h+='<h3 style="margin:18px 0 4px">My foods</h3>'+
         myHits.map(function(f){return foodRowHTML(f,recents);}).join("");
     if(sharedHits.length)
-      h+='<h3 style="margin:18px 0 4px">Shared by Ali</h3>'+sharedNoteHTML()+
+      h+=sharedHeaderHTML()+sharedNoteHTML()+
         sharedHits.map(function(f){return foodRowHTML(f,null);}).join("");
     return h;
   }
@@ -2282,7 +2368,7 @@ function foodListHTML(){
   h+='<h3 style="margin:18px 0 4px">My foods</h3>'+
     (mine.length?mine.map(function(f){return foodRowHTML(f,null);}).join("")
       :'<p class="empty-list">No foods yet. Add your first food.</p>');
-  h+='<h3 style="margin:18px 0 4px">Shared by Ali</h3>'+sharedNoteHTML()+
+  h+=sharedHeaderHTML()+sharedNoteHTML()+
     (shared.length?shared.map(function(f){return foodRowHTML(f,null);}).join("")
       :(sharedState.loading||sharedState.error?""
         :'<p class="empty-list">No shared foods yet.</p>'));
@@ -2654,9 +2740,15 @@ function publishAreaHTML(){
     'Use Publish / Update / Unpublish under each of your foods above, '+
     'or publish them all at once.</p>'+
     '<div class="profile-actions">'+
-    '<button class="btn primary" data-action="publish-all"'+
-    (hasFoods&&!ui.publishing?"":" disabled")+'>'+
+    '<button class="btn primary" data-action="restore-shared"'+
+    (ui.restoringShared||ui.publishing?" disabled":"")+'>'+
+    (ui.restoringShared==="restore"?"Restoring…":"Restore my published foods")+
+    '</button>'+
+    '<button class="btn" data-action="publish-all"'+
+    (hasFoods&&!ui.publishing&&!ui.restoringShared?"":" disabled")+'>'+
     (ui.publishing==="all"?"Publishing…":"Publish all my foods")+'</button></div>'+
+    '<p class="small muted">Restore copies every Shared by Ali food back into '+
+    'My foods with its Published ✓. Foods already there are not duplicated.</p>'+
     '<button class="quiet-btn" data-action="remove-admin-code" '+
     'style="color:#ff8a7d">Remove code from this phone</button>';
 }
@@ -2765,6 +2857,24 @@ function saveQrPng(){
     }catch(e){toast("Could not make the QR image on this phone");}
   }
 }
+function hasFoodsOrLog(){
+  if((state.customFoods||[]).length)return true;
+  return Object.keys(state.days||{}).some(function(iso){
+    return dayHasLog(state.days[iso]);});
+}
+function backupReminderHTML(){
+  if(!hasFoodsOrLog())return "";
+  var last=null;
+  try{last=localStorage.getItem(LS_LAST_EXPORT);}catch(e){}
+  var when=Date.parse(last||"");
+  if(!isNaN(when)&&Date.now()-when<=30*86400000)return "";
+  return '<p class="backup-reminder">Export a backup to keep your data safe</p>';
+}
+function markBackupExported(){
+  try{localStorage.setItem(LS_LAST_EXPORT,new Date().toISOString());}catch(e){}
+  var box=document.getElementById("backup-reminder");
+  if(box)box.innerHTML=backupReminderHTML();
+}
 function profileHTML(){
   if(!state.profile)return wizardHTML();
   var pr=state.profile,t=state.targets;
@@ -2816,6 +2926,10 @@ function profileHTML(){
   h+=shareSectionHTML();
   h+='<section class="card"><h2>Backup</h2>'+
     '<p class="muted">Your log, weight, activities and my foods are saved only on this phone. Export a backup before changing phones.</p>'+
+    '<div id="backup-reminder">'+backupReminderHTML()+'</div>'+
+    '<div class="notice"><strong>Do not delete the Home Screen icon to update — '+
+    'updates arrive automatically. Deleting the icon can delete your data. '+
+    'Use Backup export to keep a copy.</strong></div>'+
     '<div class="profile-actions">'+
     '<button class="btn" data-action="export">Export backup</button>'+
     '<label class="btn" for="import-file" style="cursor:pointer">Import backup</label>'+
@@ -2847,6 +2961,9 @@ function helpHTML(){
   h+='<section class="card"><h2>📱 Put it on your home screen</h2>'+
    '<p><b>iPhone (Safari):</b> tap Share → “Add to Home Screen” → Add.</p>'+
    '<p><b>Android (Chrome):</b> tap the ⋮ menu → “Install app” or “Add to Home screen”.</p>'+
+   '<div class="notice"><strong>Do not delete the Home Screen icon to update — '+
+   'updates arrive automatically. Deleting the icon can delete your data. '+
+   'Use Backup export to keep a copy.</strong></div>'+
    '<p class="small muted">After the first load it works offline, including the saved shared list. '+
    'Share the app link with friends — their log, weight and my foods stay on their phone, '+
    'yours stay on yours, and everyone sees the same Shared by Ali foods:<br>'+
@@ -2880,7 +2997,9 @@ function exportBackup(){
     try{
       var file=new File([blob],name,{type:"application/json"});
       if(navigator.canShare({files:[file]})){
-        navigator.share({files:[file],title:"Food Log backup"}).catch(function(){download();});
+        navigator.share({files:[file],title:"Food Log backup"})
+          .then(function(){markBackupExported();toast("Backup exported");})
+          .catch(function(){download();});
         return;
       }
     }catch(e){}
@@ -2891,6 +3010,7 @@ function exportBackup(){
     a.href=URL.createObjectURL(blob);a.download=name;
     document.body.appendChild(a);a.click();
     setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},500);
+    markBackupExported();
     toast("Backup downloaded");
   }
 }
@@ -3222,6 +3342,8 @@ document.addEventListener("click",function(ev){
       render();
       toast("Code removed from this phone");
       break;
+    case "restore-shared":restoreSharedFoods("restore");break;
+    case "save-all-shared":restoreSharedFoods("save-all");break;
     case "publish-food":publishFood(el.dataset.id);break;
     case "publish-all":publishAllFoods();break;
     case "unpublish-food":{
@@ -3514,7 +3636,8 @@ document.addEventListener("click",function(ev){
     case "reset-confirm":
       state=emptyState();save();closeModal();
       setAdminCode("");
-      try{localStorage.removeItem(LS_SHARED_CACHE);}catch(e){}
+      try{localStorage.removeItem(LS_SHARED_CACHE);
+        localStorage.removeItem(LS_LAST_EXPORT);}catch(e){}
       sharedState.foods=[];sharedState.fetchedAt=null;sharedState.error=false;
       ui.tab="today";ui.date=todayISO();ui.wiz=null;ui.wizMode=null;
       ui.wizStep=1;ui.profileMode=null;render();
@@ -3542,11 +3665,78 @@ function editTotalsHTML(en){
     '<button class="btn danger" data-action="totals-delete" data-id="'+esc(en.id)+'">Delete</button></div>';
 }
 
+/* ---------- silent auto-update ----------
+   On open, fetch this app's own index.html without using the cache and
+   compare its embedded VERSION/BUILD_ID with the running copy. A newer
+   build reloads once with a cache-busting query; a sessionStorage
+   timestamp + build guard prevents reload loops if a cache is stale.
+   Offline or any fetch failure: do nothing. Local data is untouched. */
+function fetchedVersionInfo(html){
+  var text=String(html||"");
+  var versionMatch=text.match(/var\s+VERSION\s*=\s*"([^"]+)"/);
+  var buildMatch=text.match(/var\s+BUILD_ID\s*=\s*(\d+)\s*;/);
+  return{version:versionMatch?versionMatch[1]:"",
+    build:buildMatch?parseInt(buildMatch[1],10):0};
+}
+function ownIndexURL(){
+  var path=window.location.pathname||"/";
+  var indexPath=/\.html?$/i.test(path)?path:
+    path.replace(/\/?$/,"/")+"index.html";
+  return new URL(indexPath,window.location.origin+"/");
+}
+function checkForAppUpdate(){
+  if(typeof fetch!=="function"||!window.location||
+      !/^https?:$/.test(window.location.protocol))
+    return Promise.resolve(false);
+  /* Only the published app checks itself; previews and local copies
+     must never reload into a different build. */
+  try{
+    if(window.location.hostname!==new URL(APP_URL).hostname)
+      return Promise.resolve(false);
+  }catch(e){return Promise.resolve(false);}
+  var url;
+  try{
+    url=ownIndexURL();
+    url.searchParams.set("update-check",String(Date.now()));
+  }catch(e){return Promise.resolve(false);}
+  return fetch(url.toString(),{method:"GET",cache:"no-store",
+      credentials:"same-origin",headers:{"Accept":"text/html"}})
+    .then(function(res){
+      if(!res.ok)throw new Error("update check "+res.status);
+      return res.text();
+    })
+    .then(function(html){
+      var remote=fetchedVersionInfo(html);
+      if(!(remote.build>BUILD_ID))return false;
+      var now=Date.now(),last=null;
+      try{
+        last=JSON.parse(sessionStorage.getItem(SS_UPDATE_RELOAD)||"null");
+      }catch(e){last=null;}
+      if(last&&last.build===remote.build)return false;
+      if(last&&now-last.at<5*60*1000)return false;
+      try{
+        sessionStorage.setItem(SS_UPDATE_RELOAD,JSON.stringify(
+          {at:now,build:remote.build,version:remote.version}));
+      }catch(e){
+        return false; /* no loop guard available: never risk a reload loop */
+      }
+      var reloadURL=new URL(window.location.pathname+
+        window.location.search+window.location.hash,
+        window.location.origin+"/");
+      reloadURL.searchParams.set("updated",String(remote.build));
+      reloadURL.searchParams.set("t",String(now));
+      window.location.replace(reloadURL.toString());
+      return true;
+    })
+    .catch(function(){return false;});
+}
+
 loadSharedCache();
 relinkSharedFoods(); /* cached shared list restores published checks at once */
 evaluateAdjustment(false);
 render();
 fetchSharedFoods(false); /* fresh shared list; cached one already shows */
+checkForAppUpdate(); /* newer version arrives by itself; icon stays */
 </script>
 </body>
 </html>
