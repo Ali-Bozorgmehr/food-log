@@ -354,6 +354,34 @@ input.code-input{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospac
 .myfoods-toggle .chev{flex:none;color:var(--orange2);font-size:24px;transition:transform .18s}
 .myfoods-toggle .chev.open{transform:rotate(90deg)}
 .myfoods-search{margin:2px 0 8px}
+.target-row{display:flex;gap:10px;align-items:flex-end;margin-bottom:14px}
+.target-row .field{flex:1;min-width:0;margin:0}
+.target-row input{min-height:60px;font-size:22px;font-weight:850;text-align:center;
+  font-variant-numeric:tabular-nums}
+.target-row.kcal-row input{min-height:76px;font-size:38px;font-weight:900}
+.target-row input:disabled{opacity:.75;color:var(--orange2)}
+.lock-toggle{min-height:60px;min-width:124px;flex:none;padding:10px 12px;border-radius:14px;
+  border:1px solid var(--line);background:var(--panel2);color:var(--muted);
+  font-weight:850;font-size:16px}
+.lock-toggle.locked{border-color:var(--orange);background:#241a08;color:var(--orange2)}
+.target-row.kcal-row .lock-toggle{min-height:76px}
+.lock-toggle:active{transform:scale(.98)}
+@media(max-width:480px){
+  .lock-toggle{min-width:108px;font-size:15px;padding:10px 8px}
+  .target-row input{font-size:20px}
+  .target-row.kcal-row input{font-size:32px}
+}
+.equation{background:#101014;border:1px solid var(--line);border-radius:16px;
+  padding:16px;margin:16px 0;text-align:center}
+.equation .eq{font-size:19px;font-weight:900;line-height:1.55;overflow-wrap:anywhere;
+  font-variant-numeric:tabular-nums}
+.equation.bad{border-color:#6b2a24;background:#241009}
+.equation.bad .eq{color:#ff8a7d}
+.equation .eq-sub{color:var(--muted);font-size:14.5px;font-weight:650;
+  margin-top:8px;line-height:1.55}
+.equation .btn{width:100%;margin-top:14px}
+.target-reset{width:100%;margin:2px 0 6px}
+.lock-summary{color:var(--muted);font-size:14.5px;font-weight:700;margin:12px 0 0}
 </style>
 </head>
 <body>
@@ -380,10 +408,10 @@ var LS_SYNC_META = "foodLogByAli.syncMeta.v1";
 var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
 var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
-var VERSION = "27 Dec 2026 · Food Log by Ali · My foods dropdown";
+var VERSION = "27 Dec 2026 · Food Log by Ali · Auto macros";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612271754;
+var BUILD_ID = 202612272015;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -439,13 +467,25 @@ var ACTIVITY_LEVELS={
 var ACTIVITY_NAMES={walking:"Walking",cross:"Cross trainer",strength:"Strength training"};
 var ACTIVITY_ICONS={walking:"🚶",cross:"🔄",strength:"🏋️"};
 
+/* ---------- automatic target macros ----------
+   Calories and macros always agree: protein×4 + carbs×4 + fat×9 = kcal
+   (± rounding to whole grams). A macro is either 🔓 Auto (set from the
+   goal + body weight, or as the balancing remainder) or 🔒 Manual
+   (locked at the value the user typed). Calories are 🔒 Manual when
+   they are the anchor the macros balance to, and 🔓 Auto when they
+   simply follow the macro total. */
+var MACRO_KEYS=["protein","carbs","fat"];
+var MACRO_KCAL={protein:4,carbs:4,fat:9};
+var MACRO_LABEL={protein:"Protein",carbs:"Carbs",fat:"Fat"};
+var MACRO_MAX={protein:1000,carbs:1000,fat:500};
+
 /* ---------- state ---------- */
 function emptyState(){return{profile:null,targets:null,targetHistory:[],days:{},customFoods:[],
   activityBase:null,
   adjustment:{lastCheckDate:null,lastAppliedDate:null,proposal:null}};}
 var state=loadState();
 var ui={tab:"today",date:todayISO(),wizStep:1,wiz:null,wizMode:null,profileMode:null,
-  profileDraftVals:null,modal:null,toastTimer:null,
+  profileDraftVals:null,targetDrafts:{},modal:null,toastTimer:null,
   picker:null,amount:null,editingCustomId:null,customReturn:false,publishing:null,
   restoringShared:null,activity:null,cloudBusy:null,
   myFoodsOpen:null,myFoodsQuery:""};
@@ -759,6 +799,15 @@ function sanitizeDay(day){
   });
   return day;
 }
+/* Locks survive saving, cloud backup and import. Targets saved before
+   auto macros existed have no locks: calories anchor, macros automatic,
+   so opening the editor balances them to the calories. */
+function sanitizeLocks(l){
+  if(!l||typeof l!=="object")
+    return{kcal:true,protein:false,carbs:false,fat:false};
+  return{kcal:l.kcal!==false,protein:!!l.protein,
+    carbs:!!l.carbs,fat:!!l.fat};
+}
 function sanitizeTargets(t){
   if(!t||typeof t!=="object")return null;
   function num(v,max){var n=+v;return isNaN(n)?0:clamp(n,0,max);}
@@ -782,6 +831,8 @@ function sanitizeTargets(t){
     t.warnings.map(function(w){return String(w).slice(0,300);}):[];
   out.mode=(t.mode==="manual"||t.manual)?"manual":"calculated";
   out.manual=out.mode==="manual";
+  out.locks=sanitizeLocks(t.locks);
+  out.macroKcal=out.protein*4+out.carbs*4+out.fat*9;
   return out;
 }
 function sanitizeProfile(pr){
@@ -793,7 +844,8 @@ function sanitizeProfile(pr){
     targetMode:pr.targetMode==="manual"?"manual":"calculated",
     autoAdjust:pr.autoAdjust!==false,
     manual:{kcal:numOrEmpty(man.kcal,20000),protein:numOrEmpty(man.protein,2000),
-      carbs:numOrEmpty(man.carbs,2000),fat:numOrEmpty(man.fat,2000)},
+      carbs:numOrEmpty(man.carbs,2000),fat:numOrEmpty(man.fat,2000),
+      locks:sanitizeLocks(man.locks)},
     sex:pick(pr.sex,["female","male"],"female"),
     age:numOrEmpty(pr.age,120),height:numOrEmpty(pr.height,250),
     weight:numOrEmpty(pr.weight,500),bodyfat:numOrEmpty(pr.bodyfat,80),
@@ -864,7 +916,8 @@ function applyTargetsToFuture(){
 }
 /* ---------- profile + calculation (unchanged) ---------- */
 function defaultProfile(){return{name:"",targetMode:"calculated",autoAdjust:true,
-  manual:{kcal:"",protein:"",carbs:"",fat:""},
+  manual:{kcal:"",protein:"",carbs:"",fat:"",
+    locks:{kcal:true,protein:false,carbs:false,fat:false}},
   sex:"male",age:"",height:"",weight:"",bodyfat:"",
   job:"desk",steps:7000,trainDays:3,trainType:"strength",trainMinutes:60,intensity:"moderate",
   goal:"recomposition",targetWeight:"",speed:"moderate"};}
@@ -907,13 +960,13 @@ function calculate(pr){
   var protein,proteinWhy;
   if(pr.goal==="lose"||pr.goal==="recomposition"){
     protein=2.2*w;
-    proteinWhy="2.2 g × body weight "+w+" kg";}
-  else if(pr.goal==="gain"){protein=1.8*w;
-    proteinWhy="1.8 g × body weight "+w+" kg";}
-  else{protein=1.6*w;proteinWhy="1.6 g × body weight "+w+" kg";}
+    proteinWhy="2,2 g × body weight "+fmtTargetNum(w)+" kg";}
+  else if(pr.goal==="gain"){protein=2.0*w;
+    proteinWhy="2,0 g × body weight "+fmtTargetNum(w)+" kg";}
+  else{protein=1.8*w;proteinWhy="1,8 g × body weight "+fmtTargetNum(w)+" kg";}
   protein=r0(protein);
-  var fat=0.8*w;
-  var fatWhy="0.8 g × body weight "+w+" kg";
+  var fat=Math.max(40,0.8*w);
+  var fatWhy="0,8 g × body weight "+fmtTargetNum(w)+" kg (minimum 40 g)";
   fat=r0(fat);
   var carbs=(kcal-protein*4-fat*9)/4;
   if(carbs<80){fat=Math.max(r0(0.6*w),r0((kcal-protein*4-80*4)/9));
@@ -924,6 +977,8 @@ function calculate(pr){
   return{mode:"calculated",manual:false,bmr:bmr,base:base,stepsAdj:stepsAdj,trainAdj:trainAdj,factor:factor,
     tdee:r0(tdee),adjustment:r0(kcal-tdee),adjWhy:adjWhy,kcal:kcal,protein:protein,proteinWhy:proteinWhy,
     fat:fat,fatWhy:fatWhy,carbs:carbs,bmi:r1(bmi),floor:floor,
+    locks:{kcal:true,protein:false,carbs:false,fat:false},
+    macroKcal:protein*4+carbs*4+fat*9,
     expectedRate:Math.round(rate*100)/100,weeks:weeks,warnings:warnings,goal:pr.goal};
 }
 function calcStepsHTML(pr,t){
@@ -947,6 +1002,10 @@ function calcStepsHTML(pr,t){
   html+='<li><b>Step 6 — Fat.</b> '+esc(t.fatWhy)+' = <b>'+t.fat+' g</b> ('+fmt(t.fat*9)+' kcal). Fat is needed for hormones and health.</li>';
   html+='<li><b>Step 7 — Carbs get the rest.</b> ('+fmt(t.kcal)+' − '+fmt(t.protein*4)+' − '+fmt(t.fat*9)+') ÷ 4 = <b>'+t.carbs+' g</b> on a rest day. '+
     'Activity adds extra kcal on top: 75% to carbs, 25% to fat. Protein does not change with activity.</li>';
+  html+='<li><b>Check:</b> '+t.protein+'×4 + '+t.carbs+'×4 + '+t.fat+'×9 = '+
+    fmt(t.protein*4+t.carbs*4+t.fat*9)+' kcal ≈ your '+fmt(t.kcal)+' kcal target. '+
+    'Calories and macros always agree. Edit any macro in the target editor and it locks '+
+    '🔒 Manual while the others adjust automatically.</li>';
   html+='</ol>';
   t.warnings.forEach(function(w){html+='<div class="notice">⚠️ '+esc(w)+'</div>';});
   html+='<p class="small muted">General guidance, not medical advice. If you are pregnant, have an eating-disorder history, diabetes, or use medication that affects weight, talk to a professional first.</p>';
@@ -955,13 +1014,13 @@ function calcStepsHTML(pr,t){
 
 
 
-/* ---------- your own (manual) target ----------
-   The user enters daily calories; protein/carbs/fat are optional.
-   Blank macros get a proposed split (shown before saving, editable):
-   protein about 2 g/kg body weight (capped at 40% of calories) or
-   about 30% of calories without a weight; fat about 25% of calories;
-   carbs = the remaining calories. The entered kcal stays the calorie
-   scale target even if the macros add up differently. */
+/* ---------- your own target: automatic macros with locks ----------
+   Set calories and the macros set themselves from your goal and body
+   weight. Edit a macro and it locks 🔒 Manual; the remaining automatic
+   macros adjust so protein×4 + carbs×4 + fat×9 always equals the
+   calories (± rounding). Carbs is the default balancing macro; if
+   carbs is locked, fat balances; if carbs and fat are locked, protein
+   balances; if all three are locked, calories follow their total. */
 function expectedRateForGoal(goal){
   return goal==="lose"?-0.5:goal==="recomposition"?-0.25:goal==="gain"?0.25:0;
 }
@@ -969,68 +1028,278 @@ function goalLabel(goal){
   return{lose:"Lose fat",recomposition:"Recomposition — lose fat, keep muscle",
     maintain:"Maintain weight",gain:"Gain muscle"}[goal]||"Maintain weight";
 }
-function proposeMacros(kcal,weight){
-  var w=numOr(weight);
-  var capped=w>0&&2*w>0.40*kcal/4;
-  var protein=w>0?Math.min(r0(2*w),r0(0.40*kcal/4)):r0(0.30*kcal/4);
-  var fat=r0(0.25*kcal/9);
-  var carbs=Math.max(0,r0((kcal-protein*4-fat*9)/4));
-  return{protein:protein,carbs:carbs,fat:fat,
-    proteinWhy:w>0?("about 2 g × your weight "+w+" kg"+
-      (capped?", capped at 40% of calories":"")):
-      "about 30% of calories (no weight entered)",
-    fatWhy:"about 25% of calories"};
+function proteinFactor(goal){
+  return (goal==="lose"||goal==="recomposition")?2.2:
+    goal==="gain"?2.0:1.8;
+}
+function validTargetWeight(w){
+  var n=parseNum(w);return n>=35&&n<=300?n:0;
+}
+/* Automatic protein/fat. With a body weight they follow g/kg rules;
+   without one they fall back to a % of calories until weight is entered. */
+function autoProteinGrams(goal,weight,kcal){
+  var w=validTargetWeight(weight);
+  if(w>0)return r0(proteinFactor(goal)*w);
+  return kcal>0?r0(0.30*kcal/4):0;
+}
+function autoFatGrams(weight,kcal){
+  var w=validTargetWeight(weight);
+  if(w>0)return Math.max(40,r0(0.8*w));
+  return kcal>0?r0(0.25*kcal/9):0;
+}
+function macroKcalOf(v){
+  return numOr(v.protein)*4+numOr(v.carbs)*4+numOr(v.fat)*9;
+}
+function fmtTargetNum(n){
+  if(n==null||isNaN(n))return "—";
+  if(Math.abs(n-Math.round(n))<0.001)return fmt(n);
+  return (Math.round(n*10)/10).toString().replace(".",",");
 }
 function isBlankVal(v){return v==null||String(v).trim()==="";}
+function proposeMacros(kcal,weight,goal){
+  goal=goal||"maintain";
+  var protein=autoProteinGrams(goal,weight,kcal);
+  var fat=autoFatGrams(weight,kcal);
+  var carbs=Math.max(0,r0((kcal-protein*4-fat*9)/4));
+  var w=validTargetWeight(weight);
+  return{protein:protein,carbs:carbs,fat:fat,
+    proteinWhy:w>0?(fmtTargetNum(proteinFactor(goal))+" g × your weight "+fmtTargetNum(w)+" kg"):
+      "about 30% of calories (no weight entered)",
+    fatWhy:w>0?("0,8 g × your weight "+fmtTargetNum(w)+" kg, minimum 40 g"):
+      "about 25% of calories (no weight entered)"};
+}
+/* A target-editor draft. Values are numbers or null while a field is
+   blank/invalid; locks say which values the user fixed by hand. */
+function makeTargetDraft(vals,pr,opts){
+  vals=vals||{};pr=pr||{};opts=opts||{};
+  function numOrNull(v){
+    if(isBlankVal(v))return null;
+    var n=parseNum(v);return isNaN(n)?null:n;
+  }
+  var d={
+    kcal:numOrNull(vals.kcal),
+    protein:numOrNull(vals.protein),
+    carbs:numOrNull(vals.carbs),
+    fat:numOrNull(vals.fat),
+    locks:sanitizeLocks(vals.locks),
+    goal:["lose","recomposition","maintain","gain"].indexOf(vals.goal)>=0?
+      vals.goal:(["lose","recomposition","maintain","gain"].indexOf(pr.goal)>=0?
+        pr.goal:"maintain"),
+    weight:vals.weight!=null?vals.weight:(pr.weight!=null?pr.weight:""),
+    name:vals.name!=null?vals.name:(pr.name||""),
+    targetWeight:vals.targetWeight!=null?vals.targetWeight:(pr.targetWeight||""),
+    autoAdjust:vals.autoAdjust!=null?vals.autoAdjust!==false:pr.autoAdjust!==false,
+    invalid:{},exceed:false,mismatch:false,absorber:null,
+    noticeHTML:"",touched:false,calcSig:opts.calcSig||null};
+  /* a blank macro cannot be locked — it is automatic */
+  MACRO_KEYS.forEach(function(k){
+    if(d[k]==null)d.locks[k]=false;
+  });
+  if(d.kcal!=null&&d.kcal>0){
+    var before={kcal:d.kcal,protein:d.protein,carbs:d.carbs,fat:d.fat};
+    var beforeMacroKcal=(d.protein!=null&&d.carbs!=null&&d.fat!=null)?
+      macroKcalOf(d):null;
+    rebalanceTargetDraft(d,{type:"init"});
+    if(opts.existing&&beforeMacroKcal!=null){
+      var changes=[];
+      MACRO_KEYS.forEach(function(k){
+        if(Math.abs(numOr(d[k])-numOr(before[k]))>0.5)
+          changes.push(MACRO_LABEL[k]+" "+fmtTargetNum(before[k])+
+            " → "+fmtTargetNum(d[k])+" g");
+      });
+      if(Math.abs(numOr(d.kcal)-numOr(before.kcal))>0.5)
+        changes.push("Calories "+fmt(before.kcal)+" → "+fmt(d.kcal)+" kcal");
+      if(changes.length){
+        var inconsistent=Math.abs(beforeMacroKcal-before.kcal)>10;
+        d.noticeHTML='<div class="notice good"><strong>'+
+          (inconsistent?
+            "Your saved macros added up to "+fmt(beforeMacroKcal)+
+            " kcal, not "+fmt(before.kcal)+" kcal. Balanced automatically: ":
+            "Macros set automatically for your goal: ")+
+          esc(changes.join(", "))+'.</strong> '+
+          'Your saved target does not change until you tap Save. '+
+          'Edit a macro to lock it 🔒 Manual, or Cancel to keep the saved target.</div>';
+      }
+    }
+  }
+  return d;
+}
+/* Rebalance a draft after one change. change.type is one of
+   init / kcal / macro / lock / unlock / lock-kcal / goal / weight / reset.
+   The edited macro has already been locked by the caller. */
+function rebalanceTargetDraft(d,change){
+  change=change||{type:"init"};
+  d.exceed=false;d.mismatch=false;d.absorber=null;
+  if(d.kcal==null||!(d.kcal>0))return d;
+  MACRO_KEYS.forEach(function(k){
+    if(d[k]==null){d.locks[k]=false;d[k]=0;}
+  });
+  if(change.type==="reset")d.locks.kcal=true;
+  if(change.type==="unlock"&&change.field==="carbs")d.locks.kcal=true;
+  if(!d.locks.kcal){
+    /* Calories follow the macros. Automatic protein/fat only refresh
+       when the thing they depend on changed (goal, weight, unlocking
+       them) — never just because calories were unlocked. */
+    if(change.type==="goal"||change.type==="weight"||
+       (change.type==="unlock"&&(change.field==="protein"||change.field==="fat"))){
+      if(!d.locks.protein&&validTargetWeight(d.weight)>0)
+        d.protein=autoProteinGrams(d.goal,d.weight,d.kcal);
+      if(!d.locks.fat&&validTargetWeight(d.weight)>0)
+        d.fat=autoFatGrams(d.weight,d.kcal);
+    }
+    d.kcal=r0(macroKcalOf(d));
+    d.macroKcal=macroKcalOf(d);
+    return d;
+  }
+  /* Calories are the anchor. The balancing macro absorbs the remainder:
+     carbs first, then fat, then protein — except a macro that must
+     return to its automatic rule (just unlocked, or goal/weight just
+     changed) is never the balancer; if nothing can balance, calories
+     follow the macro total instead. */
+  var exclude=[];
+  if(change.type==="unlock"&&(change.field==="protein"||change.field==="fat"))
+    exclude=[change.field];
+  else if(change.type==="goal")exclude=["protein"];
+  else if(change.type==="weight")exclude=["protein","fat"];
+  var absorber=null;
+  ["carbs","fat","protein"].forEach(function(k){
+    if(!absorber&&!d.locks[k]&&exclude.indexOf(k)<0)absorber=k;
+  });
+  if(!d.locks.protein&&absorber!=="protein")
+    d.protein=autoProteinGrams(d.goal,d.weight,d.kcal);
+  if(!d.locks.fat&&absorber!=="fat")
+    d.fat=autoFatGrams(d.weight,d.kcal);
+  if(absorber){
+    d.absorber=absorber;
+    var others=macroKcalOf(d)-numOr(d[absorber])*MACRO_KCAL[absorber];
+    var remainder=d.kcal-others;
+    if(remainder<0){
+      d[absorber]=0;d.exceed=true;
+    }else{
+      d[absorber]=r0(remainder/MACRO_KCAL[absorber]);
+      if(d[absorber]>MACRO_MAX[absorber])d.mismatch=true;
+    }
+  }else if(change.type==="kcal"||change.type==="lock-kcal"){
+    /* every macro locked and calories locked too: an edit can only
+       be shown as a mismatch until one side is unlocked */
+    if(Math.abs(macroKcalOf(d)-d.kcal)>5){
+      d.mismatch=true;
+      d.exceed=macroKcalOf(d)>d.kcal;
+    }
+  }else{
+    d.locks.kcal=false;
+    d.kcal=r0(macroKcalOf(d));
+  }
+  d.macroKcal=macroKcalOf(d);
+  return d;
+}
+function targetDraftErrors(d){
+  var errs=[];
+  if(!d)return ["Set your target first."];
+  if(d.invalid.kcal||d.kcal==null||!(d.kcal>=800&&d.kcal<=8000))
+    errs.push("Enter your daily calories: 800–8000 kcal.");
+  MACRO_KEYS.forEach(function(k){
+    if(d.invalid[k]||d[k]==null||!(d[k]>=0&&d[k]<=MACRO_MAX[k]))
+      errs.push(MACRO_LABEL[k]+" should be 0–"+MACRO_MAX[k]+" g.");
+  });
+  if(d.invalid.weight||
+     (!isBlankVal(d.weight)&&!validTargetWeight(d.weight)))
+    errs.push("Weight should be 35–300 kg, or leave it blank.");
+  if(!isBlankVal(d.targetWeight)&&
+     !(parseNum(d.targetWeight)>=35&&parseNum(d.targetWeight)<=300))
+    errs.push("Target weight should be 35–300 kg, or leave it blank.");
+  if(d.exceed)
+    errs.push("Your Manual/automatic macros already add up to more than "+
+      "your calories. Raise calories or lower a Manual macro.");
+  else if(d.mismatch)
+    errs.push("Calories and macros do not add up yet. Unlock a macro, "+
+      "or set calories to the macro total.");
+  return errs;
+}
+function targetDraftVals(d){
+  return{kcal:d.kcal,protein:d.protein,carbs:d.carbs,fat:d.fat,
+    locks:JSON.parse(JSON.stringify(d.locks)),goal:d.goal,
+    weight:d.weight,name:d.name,targetWeight:d.targetWeight,
+    autoAdjust:d.autoAdjust,exceed:!!d.exceed,mismatch:!!d.mismatch,
+    invalid:JSON.parse(JSON.stringify(d.invalid||{}))};
+}
 function resolveManualTargets(vals,pr){
-  var kcal=r0(numOr(vals.kcal));
-  var prop=proposeMacros(kcal,pr.weight);
-  var protein=isBlankVal(vals.protein)?prop.protein:r0(numOr(vals.protein));
-  var fat=isBlankVal(vals.fat)?prop.fat:r0(numOr(vals.fat));
-  var carbs=isBlankVal(vals.carbs)?
-    Math.max(0,r0((kcal-protein*4-fat*9)/4)):r0(numOr(vals.carbs));
+  pr=pr||{};
+  var d=makeTargetDraft(vals,{
+    goal:vals.goal||pr.goal,
+    weight:vals.weight!=null?vals.weight:pr.weight,
+    name:pr.name,targetWeight:vals.targetWeight!=null?
+      vals.targetWeight:pr.targetWeight,
+    autoAdjust:pr.autoAdjust});
+  /* whole grams for saving; the balancing macro is recomputed from the
+     rounded values so the saved equation still agrees */
+  var kcal=r0(numOr(d.kcal));
+  var protein=r0(numOr(d.protein)),carbs=r0(numOr(d.carbs)),fat=r0(numOr(d.fat));
+  if(d.locks.kcal&&d.absorber&&!d.exceed){
+    var rounded={protein:protein,carbs:carbs,fat:fat};
+    var others=macroKcalOf(rounded)-
+      rounded[d.absorber]*MACRO_KCAL[d.absorber];
+    rounded[d.absorber]=Math.max(0,
+      r0((kcal-others)/MACRO_KCAL[d.absorber]));
+    protein=rounded.protein;carbs=rounded.carbs;fat=rounded.fat;
+  }
+  if(!d.locks.kcal)kcal=protein*4+carbs*4+fat*9;
   var macroKcal=protein*4+carbs*4+fat*9;
-  var expected=expectedRateForGoal(pr.goal);
+  var expected=expectedRateForGoal(d.goal);
   /* Implied maintenance, only so the 14-day check can compare the real
-     trend with the goal and adjust from this manual baseline. */
+     trend with the goal and adjust from this baseline. */
   var tdee=r0(kcal-expected*1100);
   var warnings=[];
   if(kcal>0&&kcal<1500)warnings.push("This target is under 1500 kcal/day. "+
     "That is very low for most adults — please talk to a doctor or dietitian.");
-  if(kcal>0&&Math.abs(macroKcal-kcal)>Math.max(100,kcal*0.10))
+  if(kcal>0&&Math.abs(macroKcal-kcal)>10)
     warnings.push("Protein + carbs + fat add up to "+fmt(macroKcal)+
-      " kcal, not "+fmt(kcal)+" kcal. You can still save: the calorie "+
-      "scale uses your "+fmt(kcal)+" kcal, the macro scales use the grams.");
-  var weeks=null,w=numOr(pr.weight),tw=numOr(pr.targetWeight);
+      " kcal, not "+fmt(kcal)+" kcal.");
+  var weeks=null,w=numOr(d.weight),tw=numOr(d.targetWeight);
   if(w>0&&tw>0&&Math.abs(expected)>0.02){
     var diff=tw-w;
     if((diff<0&&expected<0)||(diff>0&&expected>0))
       weeks=Math.ceil(Math.abs(diff/expected));
     else if(Math.abs(diff)<0.5)weeks=0;
   }
+  var prop=proposeMacros(kcal,d.weight,d.goal);
   return{mode:"manual",manual:true,kcal:kcal,protein:protein,carbs:carbs,
     fat:fat,tdee:tdee,floor:Math.min(kcal,1500),
     adjustment:kcal-tdee,adjWhy:"your own target, entered by you",
-    proteinWhy:isBlankVal(vals.protein)?"proposed: "+prop.proteinWhy:"entered by you",
-    fatWhy:isBlankVal(vals.fat)?"proposed: "+prop.fatWhy:"entered by you",
-    carbsWhy:isBlankVal(vals.carbs)?"the remaining calories":"entered by you",
+    proteinWhy:d.locks.protein?"set manually by you (🔒 Manual)":
+      "automatic: "+prop.proteinWhy,
+    fatWhy:d.locks.fat?"set manually by you (🔒 Manual)":
+      "automatic: "+prop.fatWhy,
+    carbsWhy:d.locks.carbs?"set manually by you (🔒 Manual)":
+      (d.absorber==="carbs"?"automatic: the remaining calories":
+        "automatic: adjusted so calories and macros agree"),
+    locks:JSON.parse(JSON.stringify(d.locks)),
     macroKcal:macroKcal,expectedRate:expected,weeks:weeks,
-    warnings:warnings,goal:pr.goal};
+    warnings:warnings,goal:d.goal};
 }
 function validateManual(vals,pr){
-  var errs=[];
-  if(!(parseNum(vals.kcal)>=800&&parseNum(vals.kcal)<=8000))
-    errs.push("Enter your daily calories: 800–8000 kcal.");
-  [["Protein",vals.protein,1000],["Carbs",vals.carbs,1000],
-   ["Fat",vals.fat,500]].forEach(function(x){
-    if(!isBlankVal(x[1])&&!(parseNum(x[1])>=0&&parseNum(x[1])<=x[2]))
-      errs.push(x[0]+" should be 0–"+x[2]+" g, or leave it blank.");
+  var d=makeTargetDraft(vals,{
+    goal:vals.goal||pr.goal,
+    weight:vals.weight!=null?vals.weight:pr.weight,
+    targetWeight:vals.targetWeight!=null?vals.targetWeight:pr.targetWeight});
+  /* keep the live editor's exceed/mismatch/invalid state: rebalancing
+     a fresh draft must never silently clear a warning the user sees */
+  if(vals.exceed)d.exceed=true;
+  if(vals.mismatch)d.mismatch=true;
+  if(vals.invalid)d.invalid=vals.invalid;
+  if(isBlankVal(vals.kcal))d.kcal=null;
+  MACRO_KEYS.forEach(function(k){
+    if(isBlankVal(vals[k]))d[k]=null;
   });
-  if(!isBlankVal(pr.weight)&&!(parseNum(pr.weight)>=35&&parseNum(pr.weight)<=300))
-    errs.push("Weight should be 35–300 kg, or leave it blank.");
-  if(!isBlankVal(pr.targetWeight)&&!(parseNum(pr.targetWeight)>=35&&parseNum(pr.targetWeight)<=300))
-    errs.push("Target weight should be 35–300 kg, or leave it blank.");
-  return errs;
+  return targetDraftErrors(d);
+}
+function lockSummaryText(locks){
+  locks=sanitizeLocks(locks);
+  function one(label,k){
+    return label+" "+(locks[k]?"🔒 Manual":"🔓 Auto");
+  }
+  return one("Calories","kcal")+" · "+one("Protein","protein")+" · "+
+    one("Carbs","carbs")+" · "+one("Fat","fat");
 }
 function manualStepsHTML(pr,t){
   var macroKcal=t.protein*4+t.carbs*4+t.fat*9;
@@ -1041,14 +1310,17 @@ function manualStepsHTML(pr,t){
     'not calculated from age, height or activity. This is your <b>rest-day base</b>: '+
     'walking and training you log are added on top each day (75% of the extra kcal to carbs, '+
     '25% to fat; protein does not change with activity).</li>';
-  html+='<li><b>Protein</b> <b>'+t.protein+' g</b> ('+esc(t.proteinWhy||"entered by you")+
+  html+='<li><b>Protein</b> <b>'+t.protein+' g</b> ('+esc(t.proteinWhy||"automatic")+
     ') = '+fmt(t.protein*4)+' kcal.</li>';
-  html+='<li><b>Fat</b> <b>'+t.fat+' g</b> ('+esc(t.fatWhy||"entered by you")+
+  html+='<li><b>Fat</b> <b>'+t.fat+' g</b> ('+esc(t.fatWhy||"automatic")+
     ') = '+fmt(t.fat*9)+' kcal.</li>';
-  html+='<li><b>Carbs</b> <b>'+t.carbs+' g</b> ('+esc(t.carbsWhy||"entered by you")+
+  html+='<li><b>Carbs</b> <b>'+t.carbs+' g</b> ('+esc(t.carbsWhy||"automatic")+
     ') = '+fmt(t.carbs*4)+' kcal.</li>';
-  html+='<li><b>Check:</b> protein + carbs + fat = '+fmt(macroKcal)+
-    ' kcal, your calorie target is '+fmt(t.kcal)+' kcal.</li>';
+  html+='<li><b>Check:</b> '+t.protein+'×4 + '+t.carbs+'×4 + '+t.fat+'×9 = '+
+    fmt(macroKcal)+' kcal ≈ your '+fmt(t.kcal)+' kcal target. '+
+    'Calories and macros always agree. '+esc(lockSummaryText(t.locks))+'. '+
+    'Edit a macro in the target editor and it locks 🔒 Manual while the '+
+    'automatic macros adjust; tap 🔓 Auto to unlock it.</li>';
   html+='<li><b>Goal:</b> '+esc(goalLabel(pr.goal))+' — expected change '+rateTxt+'. '+
     (pr.autoAdjust===false?
       'Auto-adjust is <b>off</b>, so this target only changes when you edit it.':
@@ -1065,16 +1337,20 @@ function targetExplanationHTML(pr,t){
   if(t.mode==="manual"||pr.targetMode==="manual")return manualStepsHTML(pr,t);
   if(!pr.age||!pr.height||!pr.weight)
     return '<p class="small muted">Rest-day base target: <b>'+fmt(t.kcal)+' kcal</b> · Protein '+
-      t.protein+' g · Carbs '+t.carbs+' g · Fat '+t.fat+' g. Use “Edit my target” or '+
+      t.protein+' g · Carbs '+t.carbs+' g · Fat '+t.fat+' g. '+
+      esc(lockSummaryText(t.locks))+'. Use “Edit my target” or '+
       '“Recalculate for me” to change it.</p>';
   return calcStepsHTML(pr,t);
 }
 function syncManualFromTargets(){
-  if(state.profile&&state.profile.targetMode==="manual"&&state.targets){
+  if(state.profile&&state.targets){
     var t=state.targets;
-    state.profile.manual={kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat};
+    state.profile.manual={kcal:t.kcal,protein:t.protein,carbs:t.carbs,
+      fat:t.fat,locks:sanitizeLocks(t.locks)};
+    if(state.profile.targetMode==="manual"&&t.goal)state.profile.goal=t.goal;
   }
 }
+
 
 function selHTML(id,label,value,opts){
   var h='<label class="field"><span>'+label+'</span><select id="'+id+'">';
@@ -1130,6 +1406,8 @@ function saveProfileAndTargets(pr,reason){
   var isNew=!state.profile;
   pr.targetMode="calculated";
   if(pr.autoAdjust==null)pr.autoAdjust=true;
+  pr.manual={kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
+    locks:sanitizeLocks(t.locks)};
   state.profile=JSON.parse(JSON.stringify(pr));
   state.targets=t;
   if(isNew)state.activityBase="rest"; /* wizard sets a rest-day base */
@@ -1144,7 +1422,13 @@ function saveManualTarget(pr,vals,reason){
   var isNew=!state.profile;
   pr.targetMode="manual";
   if(pr.autoAdjust==null)pr.autoAdjust=true;
-  pr.manual={kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat};
+  if(vals.goal)pr.goal=vals.goal;
+  if(vals.weight!=null&&vals.weight!=="")pr.weight=vals.weight;
+  if(vals.name!=null)pr.name=vals.name;
+  if(vals.targetWeight!=null)pr.targetWeight=vals.targetWeight;
+  if(vals.autoAdjust!=null)pr.autoAdjust=vals.autoAdjust!==false;
+  pr.manual={kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
+    locks:sanitizeLocks(t.locks)};
   state.profile=JSON.parse(JSON.stringify(pr));
   state.targets=t;
   if(isNew)state.activityBase="rest"; /* wizard sets a rest-day base */
@@ -2200,7 +2484,7 @@ function confirmCloudRestore(){
   closeModal();
   ui.tab=state.profile?"today":"profile";
   ui.date=todayISO();ui.wiz=null;ui.wizMode=null;ui.wizStep=1;
-  ui.profileMode=null;
+  ui.profileMode=null;ui.profileDraftVals=null;clearTargetDraft();
   window.scrollTo(0,0);render();
   fetchSharedFoods(true);
   toast("Backup restored ✓ "+countsText(r.counts));
@@ -2248,51 +2532,168 @@ function initCloudBackup(){
     scheduleCloudBackup(1000);
 }
 
-/* ---------- manual target form (setup + Profile) ---------- */
-
-function manualFormHTML(pr,vals,prefix){
-  vals=vals||{};
-  var previewVals={kcal:vals.kcal,protein:vals.protein,carbs:vals.carbs,
-    fat:vals.fat,goal:pr.goal,targetWeight:pr.targetWeight};
+/* ---------- smart target editor (setup + Profile + calculated tweak) ----------
+   One editor everywhere: calories, protein, carbs and fat, each with a
+   🔓 Auto / 🔒 Manual toggle, goal + weight for the automatic rules,
+   and the equation always visible. Editing a macro locks it; the
+   automatic macros rebalance so the total always matches. */
+function getTargetDraft(prefix,pr,vals,opts){
+  opts=opts||{};
+  if(ui.targetDrafts[prefix]&&!opts.fresh)return ui.targetDrafts[prefix];
+  var d=makeTargetDraft(vals,pr,opts);
+  ui.targetDrafts[prefix]=d;
+  return d;
+}
+function clearTargetDraft(prefix){
+  if(prefix)delete ui.targetDrafts[prefix];
+  else ui.targetDrafts={};
+}
+function targetSaveDisabledAttr(prefix){
+  var d=ui.targetDrafts[prefix];
+  return d&&targetDraftErrors(d).length?" disabled":"";
+}
+function lockToggleHTML(prefix,field,d){
+  var locked=!!d.locks[field];
+  var label=field==="kcal"?"Calories":MACRO_LABEL[field];
+  return '<button type="button" class="lock-toggle'+(locked?" locked":"")+
+    '" data-action="target-lock" data-prefix="'+prefix+'" data-field="'+field+
+    '" aria-pressed="'+locked+'" aria-label="'+label+" is "+
+    (locked?"Manual, locked. Tap to make it automatic.":
+      "Automatic. Tap to lock it Manual.")+'">'+
+    (locked?"🔒 Manual":"🔓 Auto")+'</button>';
+}
+function targetFieldHTML(prefix,field,label,d,placeholder){
+  var isKcal=field==="kcal";
+  var value=d[field]==null?"":fmtTargetNum(d[field]).replace(/\./g,",");
+  /* thousands separators would confuse re-typing; keep plain digits */
+  if(d[field]!=null&&Math.abs(d[field]-Math.round(d[field]))<0.001)
+    value=String(Math.round(d[field]));
+  return '<div class="target-row'+(isKcal?" kcal-row":"")+'">'+
+    '<label class="field"><span>'+label+'</span>'+
+    '<input type="text" inputmode="decimal" id="'+prefix+field+'" value="'+
+    esc(value)+'" placeholder="'+esc(placeholder||"")+'" autocomplete="off"'+
+    (isKcal&&!d.locks.kcal?" disabled":"")+'>'+'</label>'+
+    lockToggleHTML(prefix,field,d)+'</div>';
+}
+function targetLiveHTML(d,prefix){
+  var w=validTargetWeight(d.weight);
+  var ruleLine=w>0?
+    "Automatic: protein "+fmtTargetNum(proteinFactor(d.goal))+" g/kg × "+fmtTargetNum(w)+
+    " kg · fat 0,8 g/kg (min 40 g) · carbs = remaining kcal.":
+    "Enter your weight above for automatic protein/fat by g/kg. "+
+    "Without it, protein uses about 30% and fat about 25% of calories.";
+  if(d.kcal==null||d.protein==null||d.carbs==null||d.fat==null||
+     d.invalid.kcal||d.invalid.protein||d.invalid.carbs||d.invalid.fat){
+    return '<div class="equation"><div class="eq">Protein×4 + Carbs×4 + '+
+      'Fat×9 = kcal</div><div class="eq-sub">Enter your daily calories '+
+      '(800–8000) and protein, carbs and fat set themselves automatically '+
+      'for your goal. '+esc(ruleLine)+'</div></div>';
+  }
+  var macroKcal=macroKcalOf(d);
+  var bad=d.exceed||d.mismatch||!(d.kcal>=800&&d.kcal<=8000);
+  var eq="Protein "+fmtTargetNum(d.protein)+"×4 + Carbs "+
+    fmtTargetNum(d.carbs)+"×4 + Fat "+fmtTargetNum(d.fat)+"×9 = "+
+    fmt(macroKcal)+(Math.abs(macroKcal-d.kcal)<=5?
+      (Math.abs(macroKcal-d.kcal)<0.5?" = ":" ≈ ")+fmt(d.kcal)+" kcal":
+      " ≠ "+fmt(d.kcal)+" kcal");
+  var sub=ruleLine+" ";
+  if(!d.locks.kcal)
+    sub+="Calories are 🔓 Auto: they follow your macros. Tap 🔒 Manual "+
+      "on calories to set calories yourself.";
+  else if(d.absorber)
+    sub+=MACRO_LABEL[d.absorber]+" adjusts automatically so the total "+
+      "matches your calories.";
+  if(MACRO_KEYS.every(function(k){return d.locks[k];})&&d.locks.kcal)
+    sub+=" All macros are 🔒 Manual — unlock one macro before changing "+
+      "calories, or calories cannot agree with the macros.";
+  var h='<div class="equation'+(bad?" bad":"")+'"><div class="eq">'+
+    esc(eq)+'</div><div class="eq-sub">'+esc(sub)+'</div>';
+  if(!(d.kcal>=800&&d.kcal<=8000))
+    h+='<div class="notice bad">Enter daily calories between 800 and '+
+      '8000 kcal.</div>';
+  else if(d.exceed&&d.absorber)
+    h+='<div class="notice bad"><strong>Your Manual/automatic macros '+
+      'already add up to '+fmt(macroKcal)+' kcal — more than your '+
+      fmt(d.kcal)+' kcal target.</strong> '+MACRO_LABEL[d.absorber]+
+      ' is set to 0 g. Raise calories, lower a 🔒 Manual macro, or tap '+
+      'below. Save is off until calories and macros agree.</div>'+
+      '<button type="button" class="btn" data-action="target-set-kcal-total" '+
+      'data-prefix="'+prefix+'">Set calories to macro total ('+
+      fmt(macroKcal)+' kcal)</button>';
+  else if(d.mismatch)
+    h+='<div class="notice bad"><strong>Calories and macros do not add '+
+      'up:</strong> macros are '+fmt(macroKcal)+' kcal, calories are '+
+      fmt(d.kcal)+' kcal. Unlock a macro so it can adjust, or tap below. '+
+      'Save is off until they agree.</div>'+
+      '<button type="button" class="btn" data-action="target-set-kcal-total" '+
+      'data-prefix="'+prefix+'">Set calories to macro total ('+
+      fmt(macroKcal)+' kcal)</button>';
+  else if(d.kcal<1500)
+    h+='<div class="notice">⚠️ Under 1500 kcal/day is very low for most '+
+      'adults — please talk to a doctor or dietitian.</div>';
+  if(d.invalid.weight)
+    h+='<div class="notice bad">Weight should be 35–300 kg, for example '+
+      '92,5 — or leave it blank.</div>';
+  return h+'</div>';
+}
+function manualFormHTML(pr,vals,prefix,opts){
+  opts=opts||{};
+  var d=getTargetDraft(prefix,pr,vals,opts);
   var h='<p class="muted" style="margin-top:0">Your <b>rest-day base</b> target. '+
-    'Walking and training you log are added on top each day.</p>'+
-    '<label class="field targetkcal"><span>Daily calories — rest-day base (kcal)</span>'+
-    '<input type="text" inputmode="decimal" id="'+prefix+'kcal" value="'+
-    esc(vals.kcal==null?"":vals.kcal)+'" placeholder="2700" autocomplete="off"></label>';
-  h+='<h3>Macros <span class="muted" style="font-weight:600">(optional)</span></h3>'+
-    '<p class="muted" style="margin:0 0 14px">Leave any blank and the app proposes it. '+
-    'You can change every number before saving.</p>';
-  h+='<div class="grid3">'+
-    numHTML(prefix+"protein","Protein (g)",vals.protein,"auto","1")+
-    numHTML(prefix+"carbs","Carbs (g)",vals.carbs,"auto","1")+
-    numHTML(prefix+"fat","Fat (g)",vals.fat,"auto","1")+
-    '</div>';
-  h+='<div id="'+prefix+'live">'+manualPreviewHTML(previewVals,pr.weight)+'</div>';
-  h+='<details><summary>Optional details</summary>'+
-    '<label class="field"><span>Your name <span class="hint">(optional)</span></span>'+
-    '<input type="text" id="'+prefix+'name" value="'+esc(pr.name)+
-    '" placeholder="e.g. Sara" autocomplete="name"></label>'+
-    '<div class="grid2">'+
-    numHTML(prefix+"weight","Your weight (kg)",pr.weight,"e.g. 80","0.1")+
-    numHTML(prefix+"targetWeight","Target weight (kg)",pr.targetWeight,"e.g. 75","0.1")+
-    '</div>'+
-    selHTML(prefix+"goal","Your goal",pr.goal,
-      [["lose","Lose fat"],["recomposition","Recomposition — lose fat, keep muscle"],
-       ["maintain","Maintain weight"],["gain","Gain muscle"]])+
-    '<div class="checkrow"><label><input type="checkbox" id="'+prefix+'autoadjust"'+
-    (pr.autoAdjust===false?"":" checked")+'> Auto-adjust check every 14 days</label></div>'+
-    '</details>';
+    'Walking and training you log are added on top each day. '+
+    '<b>Set calories and macros set themselves</b> for your goal. '+
+    'Edit a macro and it locks 🔒 Manual — the automatic macros adjust '+
+    'so calories and macros always agree. Tap 🔓 Auto to unlock.</p>';
+  h+='<div id="'+prefix+'notice">'+(d.noticeHTML||"")+'</div>';
+  if(!opts.hideGoalWeight){
+    h+='<div class="grid2">'+
+      selHTML(prefix+"goal","Your goal",d.goal,
+        [["lose","Lose fat"],
+         ["recomposition","Recomposition — lose fat, keep muscle"],
+         ["maintain","Maintain weight"],["gain","Gain muscle"]])+
+      numHTML(prefix+"weight","Your weight (kg)",d.weight,"e.g. 92,5","0.1")+
+      '</div>';
+  }
+  h+=targetFieldHTML(prefix,"kcal","Daily calories — rest-day base (kcal)",d,"1800");
+  h+='<h3>Macros</h3>';
+  h+=targetFieldHTML(prefix,"protein","Protein (g)",d,"auto");
+  h+=targetFieldHTML(prefix,"carbs","Carbs (g)",d,"auto");
+  h+=targetFieldHTML(prefix,"fat","Fat (g)",d,"auto");
+  h+='<div id="'+prefix+'live">'+targetLiveHTML(d,prefix)+'</div>';
+  h+='<button type="button" class="btn target-reset" data-action="target-reset" '+
+    'data-prefix="'+prefix+'">Reset macros to automatic</button>';
+  if(!opts.hideOptional){
+    h+='<details><summary>Optional details</summary>'+
+      '<label class="field"><span>Your name <span class="hint">(optional)</span></span>'+
+      '<input type="text" id="'+prefix+'name" value="'+esc(d.name)+
+      '" placeholder="e.g. Sara" autocomplete="name"></label>'+
+      numHTML(prefix+"targetWeight","Target weight (kg)",d.targetWeight,
+        "e.g. 87","0.1")+
+      '<div class="checkrow"><label><input type="checkbox" id="'+prefix+
+      'autoadjust"'+(d.autoAdjust===false?"":" checked")+
+      '> Auto-adjust check every 14 days</label></div>'+
+      '</details>';
+  }
   h+='<div id="'+prefix+'error"></div>';
   return h;
 }
 function readManualDOM(prefix){
-  function v(id){var el=document.getElementById(prefix+id);return el?el.value:"";}
-  var aa=document.getElementById(prefix+"autoadjust");
-  return{name:v("name"),kcal:normNumVal(v("kcal")),
+  var d=ui.targetDrafts[prefix];
+  function v(id){var el=document.getElementById(prefix+id);
+    return el?el.value:undefined;}
+  if(d){
+    if(v("name")!==undefined)d.name=v("name");
+    if(v("targetWeight")!==undefined)
+      d.targetWeight=normNumVal(v("targetWeight"));
+    var aa=document.getElementById(prefix+"autoadjust");
+    if(aa)d.autoAdjust=aa.checked;
+    return targetDraftVals(d);
+  }
+  return{name:v("name")||"",kcal:normNumVal(v("kcal")),
     protein:normNumVal(v("protein")),carbs:normNumVal(v("carbs")),
     fat:normNumVal(v("fat")),weight:normNumVal(v("weight")),
     targetWeight:normNumVal(v("targetWeight")),goal:v("goal")||"maintain",
-    autoAdjust:aa?aa.checked:true};
+    locks:sanitizeLocks(null),autoAdjust:true};
 }
 function applyManualDOM(pr,prefix){
   var vals=readManualDOM(prefix);
@@ -2300,41 +2701,158 @@ function applyManualDOM(pr,prefix){
   pr.goal=vals.goal;pr.autoAdjust=vals.autoAdjust;
   return vals;
 }
-function manualPreviewHTML(vals,weight){
-  var kcal=parseNum(vals.kcal);
-  if(!(kcal>=800&&kcal<=8000))
-    return '<div class="preview"><p class="small muted" style="margin:0">'+
-      'Enter your daily calories (800–8000) and the proposed protein, '+
-      'carbs and fat appear here before you save.</p></div>';
-  var t=resolveManualTargets(vals,{weight:weight,goal:vals.goal||"maintain",
-    targetWeight:vals.targetWeight});
-  var notes=[];
-  if(isBlankVal(vals.protein))notes.push("Protein proposed: "+esc(t.proteinWhy.replace(/^proposed: /,""))+".");
-  if(isBlankVal(vals.fat))notes.push("Fat proposed: "+esc(t.fatWhy.replace(/^proposed: /,""))+".");
-  if(isBlankVal(vals.carbs))notes.push("Carbs: the remaining calories.");
-  var h='<div class="preview"><div class="pgrid">'+
-    '<div><div class="pv">'+fmt(t.kcal)+'</div><div class="pl">kcal / day</div></div>'+
-    '<div><div class="pv">'+t.protein+' g</div><div class="pl">Protein</div></div>'+
-    '<div><div class="pv">'+t.carbs+' g</div><div class="pl">Carbs</div></div>'+
-    '<div><div class="pv">'+t.fat+' g</div><div class="pl">Fat</div></div></div>'+
-    '<p class="small muted" style="margin:10px 0 0">'+
-    (notes.length?notes.join(" ")+" ":"")+
-    'Macros add up to '+fmt(t.macroKcal)+' kcal vs your '+fmt(t.kcal)+
-    ' kcal target.</p>';
-  t.warnings.forEach(function(w){h+='<div class="notice">⚠️ '+esc(w)+'</div>';});
-  return h+'</div>';
+/* Refresh editor fields in place — never rewrite the field being typed
+   in, so comma decimals and the cursor survive every keystroke. */
+function updateTargetEditorUI(prefix){
+  var d=ui.targetDrafts[prefix];
+  if(!d)return;
+  ["kcal","protein","carbs","fat"].forEach(function(field){
+    var el=document.getElementById(prefix+field);
+    if(el&&document.activeElement!==el){
+      el.value=d[field]==null?"":(Math.abs(d[field]-Math.round(d[field]))<0.001?
+        String(Math.round(d[field])):
+        fmtTargetNum(d[field]));
+    }
+    if(el&&field==="kcal")el.disabled=!d.locks.kcal;
+  });
+  document.querySelectorAll('[data-action="target-lock"][data-prefix="'+
+    prefix+'"]').forEach(function(btn){
+    var field=btn.dataset.field,locked=!!d.locks[field];
+    btn.className="lock-toggle"+(locked?" locked":"");
+    btn.textContent=locked?"🔒 Manual":"🔓 Auto";
+    btn.setAttribute("aria-pressed",String(locked));
+    var label=field==="kcal"?"Calories":MACRO_LABEL[field];
+    btn.setAttribute("aria-label",label+" is "+
+      (locked?"Manual, locked. Tap to make it automatic.":
+        "Automatic. Tap to lock it Manual."));
+  });
+  var goalEl=document.getElementById(prefix+"goal");
+  if(goalEl&&document.activeElement!==goalEl)goalEl.value=d.goal;
+  var live=document.getElementById(prefix+"live");
+  if(live)live.innerHTML=targetLiveHTML(d,prefix);
+  var saveBtn=document.getElementById(prefix+"save");
+  if(saveBtn)saveBtn.disabled=targetDraftErrors(d).length>0;
 }
-function updateManualLive(prefix){
-  var box=document.getElementById(prefix+"live");
-  if(!box)return;
-  var vals=readManualDOM(prefix);
-  box.innerHTML=manualPreviewHTML(vals,vals.weight);
+function targetPrefixOf(id){
+  var prefixes=["pm-","pc-","m-","c-"];
+  for(var i=0;i<prefixes.length;i++)
+    if(id&&id.indexOf(prefixes[i])===0)return prefixes[i];
+  return null;
+}
+/* One input/change path for every target editor. Returns true when the
+   field belonged to an editor. */
+function handleTargetInput(el){
+  var prefix=targetPrefixOf(el.id);
+  if(!prefix)return false;
+  var d=ui.targetDrafts[prefix];
+  if(!d)return false;
+  var field=el.id.slice(prefix.length);
+  if(field==="name"){d.name=el.value;return true;}
+  if(field==="targetWeight"){
+    d.targetWeight=normNumVal(el.value);
+    updateTargetEditorUI(prefix);return true;
+  }
+  if(field==="autoadjust"){d.autoAdjust=el.checked;return true;}
+  if(field==="goal"){
+    if(d.goal!==el.value){
+      d.goal=el.value;d.touched=true;
+      if(d.kcal!=null&&d.kcal>=800&&d.kcal<=8000)
+        rebalanceTargetDraft(d,{type:"goal"});
+    }
+    updateTargetEditorUI(prefix);return true;
+  }
+  if(field==="weight"){
+    var rawW=String(el.value).trim();
+    if(rawW===""){
+      d.weight="";delete d.invalid.weight;d.touched=true;
+      if(d.kcal!=null&&d.kcal>=800&&d.kcal<=8000)
+        rebalanceTargetDraft(d,{type:"weight"});
+    }else if(validTargetWeight(rawW)>0){
+      d.weight=normNumVal(rawW);delete d.invalid.weight;d.touched=true;
+      if(d.kcal!=null&&d.kcal>=800&&d.kcal<=8000)
+        rebalanceTargetDraft(d,{type:"weight"});
+    }else{
+      d.weight=rawW;d.invalid.weight=true;
+    }
+    updateTargetEditorUI(prefix);return true;
+  }
+  if(["kcal","protein","carbs","fat"].indexOf(field)<0)return false;
+  var raw=String(el.value).trim();
+  var parsed=parseNum(raw);
+  d.touched=true;
+  if(raw===""||isNaN(parsed)){
+    d[field]=null;d.invalid[field]=true;
+    updateTargetEditorUI(prefix);return true;
+  }
+  delete d.invalid[field];
+  if(field==="kcal"){
+    d.kcal=parsed;
+    if(parsed>=800&&parsed<=8000){
+      d.locks.kcal=true;
+      rebalanceTargetDraft(d,{type:"kcal"});
+    }
+  }else{
+    d[field]=parsed;
+    if(parsed>=0&&parsed<=MACRO_MAX[field]&&
+       d.kcal!=null&&d.kcal>=800&&d.kcal<=8000){
+      d.locks[field]=true;
+      if(MACRO_KEYS.every(function(k){return d.locks[k];}))
+        d.locks.kcal=false; /* all Manual: calories follow the total */
+      rebalanceTargetDraft(d,{type:"macro",field:field});
+    }else if(parsed>=0&&parsed<=MACRO_MAX[field]){
+      d.locks[field]=true;
+    }
+  }
+  updateTargetEditorUI(prefix);
+  return true;
 }
 function startManualEdit(){
   ui.profileMode="manual";
+  clearTargetDraft("pm-");
   var t=state.targets;
-  ui.profileDraftVals={kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat};
+  var weight=state.profile.weight;
+  var entries=weightEntries();
+  if((isBlankVal(weight)||!validTargetWeight(weight))&&entries.length)
+    weight=entries[entries.length-1].kg;
+  ui.profileDraftVals={kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
+    locks:sanitizeLocks(t.locks),goal:state.profile.goal,weight:weight};
 }
+/* Calculated result, tweakable in the same editor. If the answers behind
+   the calculation change, an untouched draft recalculates; a tweaked
+   draft keeps its calories/locks and only refreshes goal + weight. */
+function prepareCalcDraft(prefix,pr){
+  var t=calculate(pr);
+  var sig=[pr.sex,pr.age,pr.height,pr.weight,pr.goal,t.kcal].join("|");
+  var d=ui.targetDrafts[prefix];
+  if(d&&d.calcSig!==sig){
+    if(d.touched){
+      d.goal=pr.goal;d.weight=pr.weight;d.calcSig=sig;
+      if(d.kcal!=null&&d.kcal>=800&&d.kcal<=8000)
+        rebalanceTargetDraft(d,{type:"weight"});
+    }else{
+      clearTargetDraft(prefix);d=null;
+    }
+  }
+  if(!d){
+    d=getTargetDraft(prefix,pr,
+      {kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
+       locks:sanitizeLocks(t.locks),goal:pr.goal,weight:pr.weight},
+      {calcSig:sig});
+  }
+  return t;
+}
+function calcDraftTouched(prefix,pr){
+  var d=ui.targetDrafts[prefix];
+  if(!d)return false;
+  if(d.touched)return true;
+  var t=calculate(pr);
+  return Math.abs(numOr(d.kcal)-t.kcal)>0.5||
+    Math.abs(numOr(d.protein)-t.protein)>0.5||
+    Math.abs(numOr(d.carbs)-t.carbs)>0.5||
+    Math.abs(numOr(d.fat)-t.fat)>0.5||
+    MACRO_KEYS.some(function(k){return d.locks[k];})||!d.locks.kcal;
+}
+
 
 /* ---------- wizard: choose your target, or calculate it ---------- */
 
@@ -2348,8 +2866,9 @@ function wizardHTML(){
       '<div class="choicegrid">'+
       '<button class="choicecard" data-action="wiz-choose" data-mode="manual">'+
         '<div class="cic">🎯</div><div class="ct">I know my target</div>'+
-        '<div class="cd">Enter your rest-day base calories yourself, for example 2400 kcal. '+
-        'Protein, carbs and fat are optional. Walking and training you log are added on top.</div></button>'+
+        '<div class="cd">Enter your rest-day base calories yourself, for example 1800 kcal. '+
+        'Protein, carbs and fat set themselves automatically for your goal — '+
+        'edit any macro to lock it. Walking and training you log are added on top.</div></button>'+
       '<button class="choicecard" data-action="wiz-choose" data-mode="calc">'+
         '<div class="cic">🧮</div><div class="ct">Calculate for me</div>'+
         '<div class="cd">Enter your sex, age, height, weight and goal. '+
@@ -2362,8 +2881,9 @@ function wizardHTML(){
     var mvals=pr.manual||{};
     return '<section class="card"><h2>🎯 I know my target</h2>'+
       manualFormHTML(pr,{kcal:mvals.kcal,protein:mvals.protein,carbs:mvals.carbs,
-        fat:mvals.fat},"m-")+
-      '<button class="btn primary big" data-action="wiz-manual-save">Save my target</button>'+
+        fat:mvals.fat,locks:mvals.locks},"m-")+
+      '<button class="btn primary big" id="m-save" data-action="wiz-manual-save"'+
+      targetSaveDisabledAttr("m-")+'>Save my target</button>'+
       '<button class="quiet-btn" data-action="wiz-choice-back">← Choose again</button>'+
       '</section>';
   }
@@ -2379,17 +2899,17 @@ function wizardHTML(){
     h+='<button class="btn primary big" data-action="wiz-next">Calculate my target →</button>'+
        '<button class="quiet-btn" data-action="wiz-back">← Back</button>';
   }else{
-    var t=calculate(pr);
+    var t=prepareCalcDraft("c-",pr);
     h+='<h3>3 · Your rest-day base target</h3>'+
-      '<p class="muted"><b>Rest-day base. Add today\'s activity and your target grows.</b> '+
-      'Walking, cross trainer and strength training are added on top, any time of day.</p>';
-    h+='<div class="statgrid" style="margin-bottom:16px">'+
-      '<div class="stat"><div class="sl">Calories</div><div class="sv">'+fmt(t.kcal)+'</div><div class="small muted">kcal / rest day</div></div>'+
-      '<div class="stat"><div class="sl">Protein</div><div class="sv">'+t.protein+' g</div><div class="small muted">per day</div></div>'+
-      '<div class="stat"><div class="sl">Carbs</div><div class="sv">'+t.carbs+' g</div><div class="small muted">per day</div></div>'+
-      '<div class="stat"><div class="sl">Fat</div><div class="sv">'+t.fat+' g</div><div class="small muted">per day</div></div></div>';
+      '<p class="muted"><b>Calculated for you — tweak any number.</b> '+
+      'Change calories and macros adjust automatically; edit a macro to '+
+      'lock it 🔒 Manual. <b>Rest-day base. Add today\'s activity and '+
+      'your target grows.</b></p>';
+    h+=manualFormHTML(pr,null,"c-",{hideOptional:true});
     h+='<details><summary>See how it was calculated</summary>'+calcStepsHTML(pr,t)+'</details>';
-    h+='<button class="btn primary big" data-action="wiz-start" style="margin-top:18px">Start — log my food</button>'+
+    h+='<button class="btn primary big" id="c-save" data-action="wiz-start" '+
+       'style="margin-top:18px"'+targetSaveDisabledAttr("c-")+
+       '>Start — log my food</button>'+
        '<button class="quiet-btn" data-action="wiz-back">← Change answers</button>';
   }
   return h+'</section>';
@@ -3007,7 +3527,7 @@ function evaluateAdjustment(force){
     if(delta!==0){
       reason+=" You ate "+fmt(avgEaten)+" kcal on average vs target "+fmt(avgTarget)+
         " ("+r0(adherence*100)+"% — good adherence), and "+trendTxt+
-        ". Proposal: "+(delta>0?"+":"−")+"150 kcal/day, from carbs. Protein stays the same.";
+        ". Proposal: "+(delta>0?"+":"−")+"150 kcal/day, balanced through your automatic macros (carbs first). Locked 🔒 Manual macros stay locked.";
       var floor=state.targets.floor||1800;
       if(state.targets.kcal+delta<floor){
         delta=floor-state.targets.kcal;
@@ -3032,13 +3552,33 @@ function applyAdjustment(){
   if(!prop||!prop.delta)return;
   var prev=JSON.parse(JSON.stringify(state.targets));
   var t=state.targets;
-  t.kcal+=prop.delta;
-  t.carbs=r0((t.kcal-t.protein*4-t.fat*9)/4);
-  if(t.carbs<100){
-    t.fat=Math.max(0,r0((t.kcal-t.protein*4-100*4)/9));
-    t.carbs=r0((t.kcal-t.protein*4-t.fat*9)/4);
+  /* ±kcal balances through the automatic macros (carbs first, then fat,
+     then protein) so calories and macros still agree and locked macros
+     stay locked. Only if every macro is locked does applying the
+     proposal unlock carbs to absorb it. Protein/fat automatic values
+     are not refreshed here — this change is calories only. */
+  var adjLocks=sanitizeLocks(t.locks);
+  var adjDraft={kcal:t.kcal+prop.delta,protein:t.protein,carbs:t.carbs,
+    fat:t.fat,locks:JSON.parse(JSON.stringify(adjLocks)),
+    goal:state.profile.goal,weight:state.profile.weight,invalid:{}};
+  adjDraft.locks.kcal=true;
+  var adjAbsorber=null;
+  ["carbs","fat","protein"].forEach(function(k){
+    if(!adjAbsorber&&!adjDraft.locks[k])adjAbsorber=k;
+  });
+  if(!adjAbsorber){
+    adjAbsorber="carbs";
+    adjLocks.carbs=false;
   }
-  t.carbs=Math.max(0,t.carbs);
+  MACRO_KEYS.forEach(function(k){
+    if(k!==adjAbsorber)adjDraft.locks[k]=true;
+  });
+  adjDraft.locks[adjAbsorber]=false;
+  rebalanceTargetDraft(adjDraft,{type:"kcal"});
+  t.kcal=adjDraft.kcal;t.protein=adjDraft.protein;
+  t.carbs=Math.max(0,adjDraft.carbs);t.fat=adjDraft.fat;
+  t.locks=adjLocks;
+  t.macroKcal=macroKcalOf(t);
   t.adjustment=r0(t.kcal-t.tdee);
   t.expectedRate=Math.round((t.kcal-t.tdee)*7/7700*100)/100;
   syncManualFromTargets();
@@ -3433,20 +3973,33 @@ function profileHTML(){
     '<div class="stat"><div class="sl">Carbs</div><div class="sv">'+t.carbs+' g</div><div class="small muted">rest day</div></div>'+
     '<div class="stat"><div class="sl">Fat</div><div class="sv">'+t.fat+' g</div><div class="small muted">rest day</div></div></div>'+
     (manual?'':'<p class="muted">Rest-day maintenance estimate '+fmt(t.tdee)+' kcal (BMR × 1.2)</p>')+
+    '<p class="lock-summary">'+esc(lockSummaryText(t.locks))+'</p>'+
+    '<p class="small muted" style="margin:6px 0 0">'+t.protein+'×4 + '+t.carbs+
+    '×4 + '+t.fat+'×9 = '+fmt(t.protein*4+t.carbs*4+t.fat*9)+' kcal ≈ '+
+    fmt(t.kcal)+' kcal</p>'+
     '<div class="profile-actions">'+
     '<button class="btn'+(manual?' primary':'')+'" data-action="edit-target">🎯 Edit my target</button>'+
     '<button class="btn'+(manual?'':' primary')+'" data-action="recalc-target">🧮 Recalculate for me</button></div>';
   if(ui.profileMode==="manual"){
     h+='<h3>🎯 Edit my target</h3>'+
       manualFormHTML(pr,ui.profileDraftVals||{kcal:t.kcal,protein:t.protein,
-        carbs:t.carbs,fat:t.fat},"pm-")+
-      '<button class="btn primary big" data-action="manual-save-profile">Save my target</button>'+
+        carbs:t.carbs,fat:t.fat,locks:t.locks,goal:pr.goal,weight:pr.weight},
+        "pm-",{existing:true})+
+      '<button class="btn primary big" id="pm-save" data-action="manual-save-profile"'+
+      targetSaveDisabledAttr("pm-")+'>Save my target</button>'+
       '<button class="quiet-btn" data-action="profile-cancel">Cancel</button>';
   }else if(ui.profileMode==="calc"){
+    prepareCalcDraft("pc-",pr);
     h+='<h3>🧮 Recalculate for me</h3>'+
-      '<p class="muted">Change anything and recalculate. Your log history stays.</p>'+
+      '<p class="muted">Change anything and the calculated target below '+
+      'updates. Tweak calories or macros there too — automatic macros '+
+      'rebalance. Your log history stays.</p>'+
       profileFormHTML(pr,"p-","all")+
-      '<button class="btn primary big" data-action="profile-save">Recalculate my target</button>'+
+      '<div id="pc-wrap">'+
+      manualFormHTML(pr,null,"pc-",{hideGoalWeight:true,hideOptional:true})+
+      '</div>'+
+      '<button class="btn primary big" id="pc-save" data-action="profile-save"'+
+      targetSaveDisabledAttr("pc-")+'>Save recalculated target</button>'+
       '<button class="quiet-btn" data-action="profile-cancel">Cancel</button>';
   }else{
     h+='<details><summary>How this target works</summary>'+
@@ -3485,7 +4038,7 @@ function helpHTML(){
   var h='<button class="quiet-btn" data-action="tab" data-tab="profile" style="text-align:left">← Profile</button>'+
    '<section class="card"><h2>How Food Log works</h2>'+
    '<ol class="steps">'+
-   '<li><b>Set up once — two options, both rest-day base.</b> <b>🎯 I know my target:</b> enter your rest-day base calories yourself (protein/carbs/fat optional — the app proposes a split you can change). Or <b>🧮 Calculate for me:</b> enter only sex, age, height, weight and goal — no activity questions. It calculates BMR × 1.2 for normal daily living without exercise, then your goal adjustment, showing every step. <b>Rest-day base. Add today\'s activity and your target grows.</b> Switch any time in Profile; your log and foods stay.</li>'+
+   '<li><b>Set up once — two options, both rest-day base.</b> <b>🎯 I know my target:</b> enter your rest-day base calories yourself, for example 1800 kcal, and protein/carbs/fat set themselves automatically for your goal and weight. Or <b>🧮 Calculate for me:</b> enter only sex, age, height, weight and goal — no activity questions. It calculates BMR × 1.2 for normal daily living without exercise, then your goal adjustment, showing every step. <b>Rest-day base. Add today\'s activity and your target grows.</b> Switch any time in Profile; your log and foods stay.</li>'+
    '<li><b>Add what you eat.</b> Tap the big “＋ Add food” button and choose from <b>My foods</b> or <b>Shared by Ali</b> — Recent shows what you ate last, or search by name, brand or note (“AH” and “ah yogurt” both find Greek yogurt · AH). Then slide the orange line to your grams (0–500 g, or type more). Before you confirm, you see the energy, protein, carbs and fat, and what % of your day this food adds. On a shared food you can also tap “Save to my foods” to keep your own copy.</li>'+
    '<li><b>Read the scales.</b> The big card at the top shows your calories and % of target; below it, protein, carbs and fat. Protein turns green near 100%; calories and fat warn red over 100%.</li>'+
    '<li><b>Fix anything.</b> Tap an entry to change grams with the slider, duplicate or delete it. “Copy yesterday’s food” repeats all of yesterday’s foods in one tap. There are no separate meals — just one list for the day, in the order you added.</li>'+
@@ -3517,10 +4070,10 @@ function helpHTML(){
    '<li><b>Rest-day maintenance</b> = BMR × 1.2 for normal daily living without exercise. No activity is counted in your profile.</li>'+
    '<li><b>Activity</b> is added each day: extra kcal = (MET − 1) × weight kg × hours. MET: walking low 2.8, moderate 3.5, high 5.0; cross trainer 7.0; strength light 3.5, moderate 5.0, heavy 6.0. Example: 92 kg, heavy strength 70 min → (6 − 1) × 92 × (70 ÷ 60) = 537 kcal. The extra splits 75% carbs, 25% fat; protein stays the same.</li>'+
    '<li><b>Goal:</b> lose fat −20% (max −750 kcal), recomposition −10% (max −400), maintain ±0, gain muscle +10% (max +400). Slow speed halves the change. Planned loss is capped near 1% of body weight per week, and calories never go under 1500 (female) / 1800 (male).</li>'+
-   '<li><b>Protein:</b> 2.2 g/kg body weight for losing/recomposition, 1.8 g/kg for gaining, 1.6 g/kg for maintaining.</li>'+
-   '<li><b>Fat:</b> 0.8 g/kg. <b>Carbs:</b> all remaining calories.</li>'+
+   '<li><b>Protein:</b> 2,2 g/kg body weight for losing/recomposition, 2,0 g/kg for gaining, 1,8 g/kg for maintaining.</li>'+
+   '<li><b>Fat:</b> 0,8 g/kg, minimum 40 g. <b>Carbs:</b> all remaining calories. Example: 92 kg, recomposition, 1800 kcal → protein 202 g, fat 74 g, carbs (1800 − 808 − 666) ÷ 4 = 82 g. Check: 202×4 + 82×4 + 74×9 = 1,802 ≈ 1,800 kcal.</li>'+
    '<li><b>Correction:</b> rest-day maintenance is an estimate. Your logged weight trend is the truth — that is why the 14-day check exists. It compares your eating with each day\'s adjusted target (base + activity).</li>'+
-   '<li><b>Your own target:</b> it is your rest-day base, and only calories are required. Blank protein is proposed at about 2 g/kg body weight (capped at 40% of calories) or about 30% of calories without a weight; blank fat at about 25% of calories; blank carbs get the remaining calories. If your macros add up to a different kcal total, the calorie scale still uses the kcal you entered.</li>'+
+   '<li><b>Automatic macros with locks:</b> calories and macros always agree — protein×4 + carbs×4 + fat×9 = kcal (± rounding). Set calories and automatic macros follow your goal and weight. Edit a macro and it locks 🔒 Manual; the automatic macros adjust (carbs first, then fat, then protein). Set two macros Manual and the third adjusts. Lock all three and calories follow their total. Tap 🔓 Auto to unlock a macro back to its automatic value, or “Reset macros to automatic”. If Manual macros already exceed your calories, Save stays off until you raise calories or lower a Manual macro — one tap sets calories to the macro total. Your locks and goal are saved and included in cloud backup.</li>'+
    '</ol>'+
    '<p class="small muted">General guidance, not medical advice. Adults only. If you are pregnant, have an '+
    'eating-disorder history, diabetes, or use medication that affects weight, talk to a professional first.</p>'+
@@ -3620,12 +4173,29 @@ function copyEntries(fromDay,toDay){
 }
 
 /* ---------- actions ---------- */
+function refreshProfileCalcDraft(){
+  var wrap=document.getElementById("pc-wrap");
+  if(!wrap||!state.profile)return;
+  var pr=JSON.parse(JSON.stringify(state.profile));
+  readProfileForm(pr,"p-","all");
+  var saveBtn=document.getElementById("pc-save");
+  if(validateProfile(pr).length){
+    if(saveBtn)saveBtn.disabled=true;
+    return;
+  }
+  prepareCalcDraft("pc-",pr);
+  wrap.innerHTML=manualFormHTML(pr,null,"pc-",
+    {hideGoalWeight:true,hideOptional:true});
+  updateTargetEditorUI("pc-");
+}
 document.addEventListener("input",function(ev){
   var el=ev.target;
   if(el.id==="cf-brand"||el.id==="q-brand")syncBrandChips(el.id,el.value);
   if(el.id&&el.id.indexOf("cf-")===0){updateCustomWarning();return;}
-  if(el.id&&el.id.indexOf("pm-")===0){updateManualLive("pm-");return;}
-  if(el.id&&el.id.indexOf("m-")===0){updateManualLive("m-");return;}
+  if(handleTargetInput(el))return;
+  if(el.id&&el.id.indexOf("p-")===0&&ui.profileMode==="calc"){
+    refreshProfileCalcDraft();return;}
+
   if(el.id==="my-foods-search"){
     ui.myFoodsQuery=el.value;
     var mineList=document.getElementById("my-foods-list");
@@ -3668,8 +4238,21 @@ document.addEventListener("change",function(ev){
     if(!ui.amount.gramsInvalid)el.value=fmtGrams(ui.amount.grams);
     updateAmountUI();return;
   }
-  if(el.id&&el.id.indexOf("pm-")===0){updateManualLive("pm-");return;}
-  if(el.id&&el.id.indexOf("m-")===0){updateManualLive("m-");return;}
+  if(handleTargetInput(el)){
+    /* on blur, show the balanced value (e.g. calories following macros) */
+    var tPrefix=targetPrefixOf(el.id);
+    var tDraft=tPrefix?ui.targetDrafts[tPrefix]:null;
+    var tField=tPrefix?el.id.slice(tPrefix.length):"";
+    if(tDraft&&["kcal","protein","carbs","fat"].indexOf(tField)>=0&&
+       tDraft[tField]!=null&&!tDraft.invalid[tField]&&
+       !(tField==="kcal"&&tDraft.mismatch))
+      el.value=Math.abs(tDraft[tField]-Math.round(tDraft[tField]))<0.001?
+        String(Math.round(tDraft[tField])):fmtTargetNum(tDraft[tField]);
+    if(tPrefix)updateTargetEditorUI(tPrefix);
+    return;
+  }
+  if(el.id&&el.id.indexOf("p-")===0&&ui.profileMode==="calc"){
+    refreshProfileCalcDraft();return;}
   if(el.id==="profile-autoadjust"&&state.profile){
     state.profile.autoAdjust=el.checked;
     if(!el.checked)state.adjustment.proposal=null;
@@ -3686,6 +4269,12 @@ document.addEventListener("keydown",function(ev){
 });
 document.addEventListener("focusin",function(ev){
   if(ev.target.id==="amount-grams")ev.target.select();
+  var prefix=targetPrefixOf(ev.target.id);
+  if(prefix){
+    var field=ev.target.id.slice(prefix.length);
+    if(["kcal","protein","carbs","fat","weight"].indexOf(field)>=0)
+      ev.target.select();
+  }
 });
 function saveWeightFromInput(){
   var day=getDay(ui.date,true);if(!day)return;
@@ -3709,8 +4298,57 @@ document.addEventListener("click",function(ev){
   var day;
   switch(a){
     case "tab":ui.tab=el.dataset.tab;
-      if(ui.tab!=="profile")ui.profileMode=null;
+      if(ui.tab!=="profile"){
+        ui.profileMode=null;ui.profileDraftVals=null;
+        clearTargetDraft("pm-");clearTargetDraft("pc-");
+      }
       window.scrollTo(0,0);render();break;
+    case "target-lock":{
+      var lockPrefix=el.dataset.prefix,lockField=el.dataset.field;
+      var lockDraft=ui.targetDrafts[lockPrefix];
+      if(!lockDraft)break;
+      lockDraft.touched=true;
+      if(lockField==="kcal"){
+        lockDraft.locks.kcal=!lockDraft.locks.kcal;
+        if(lockDraft.kcal!=null&&lockDraft.kcal>=800&&lockDraft.kcal<=8000)
+          rebalanceTargetDraft(lockDraft,{type:"lock-kcal"});
+      }else if(lockDraft.locks[lockField]){
+        lockDraft.locks[lockField]=false;
+        if(lockDraft.kcal!=null&&lockDraft.kcal>=800&&lockDraft.kcal<=8000)
+          rebalanceTargetDraft(lockDraft,{type:"unlock",field:lockField});
+      }else{
+        if(lockDraft[lockField]==null)break;
+        lockDraft.locks[lockField]=true;
+        if(MACRO_KEYS.every(function(k){return lockDraft.locks[k];}))
+          lockDraft.locks.kcal=false;
+        if(lockDraft.kcal!=null&&lockDraft.kcal>=800&&lockDraft.kcal<=8000)
+          rebalanceTargetDraft(lockDraft,{type:"lock",field:lockField});
+      }
+      updateTargetEditorUI(lockPrefix);
+      break;}
+    case "target-reset":{
+      var resetPrefix=el.dataset.prefix;
+      var resetDraft=ui.targetDrafts[resetPrefix];
+      if(!resetDraft)break;
+      resetDraft.touched=true;
+      MACRO_KEYS.forEach(function(k){resetDraft.locks[k]=false;});
+      resetDraft.locks.kcal=true;
+      if(resetDraft.kcal!=null&&resetDraft.kcal>=800&&resetDraft.kcal<=8000)
+        rebalanceTargetDraft(resetDraft,{type:"reset"});
+      updateTargetEditorUI(resetPrefix);
+      toast("Macros automatic for your goal");
+      break;}
+    case "target-set-kcal-total":{
+      var totalPrefix=el.dataset.prefix;
+      var totalDraft=ui.targetDrafts[totalPrefix];
+      if(!totalDraft)break;
+      totalDraft.touched=true;
+      totalDraft.kcal=r0(macroKcalOf(totalDraft));
+      totalDraft.locks.kcal=true;
+      delete totalDraft.invalid.kcal;
+      rebalanceTargetDraft(totalDraft,{type:"kcal"});
+      updateTargetEditorUI(totalPrefix);
+      break;}
     case "date-prev":ui.date=addDays(ui.date,-1);render();break;
     case "date-next":ui.date=addDays(ui.date,1);render();break;
     case "date-today":ui.date=todayISO();render();break;
@@ -3743,14 +4381,22 @@ document.addEventListener("click",function(ev){
         toast(merrs[0]);break;
       }
       saveManualTarget(mwiz,mvals,"My own target");
+      clearTargetDraft("m-");
       ui.wiz=null;ui.wizMode=null;ui.wizStep=1;ui.tab="today";ui.date=todayISO();
       getDay(ui.date,true);window.scrollTo(0,0);render();
       toast("Your target is ready — add your first food");break;}
     case "edit-target":startManualEdit();window.scrollTo(0,0);render();break;
-    case "recalc-target":ui.profileMode="calc";window.scrollTo(0,0);render();break;
+    case "recalc-target":
+      ui.profileMode="calc";clearTargetDraft("pc-");
+      window.scrollTo(0,0);render();break;
     case "goto-manual":ui.tab="profile";startManualEdit();window.scrollTo(0,0);render();break;
-    case "goto-calc":ui.tab="profile";ui.profileMode="calc";window.scrollTo(0,0);render();break;
-    case "profile-cancel":ui.profileMode=null;render();break;
+    case "goto-calc":
+      ui.tab="profile";ui.profileMode="calc";clearTargetDraft("pc-");
+      window.scrollTo(0,0);render();break;
+    case "profile-cancel":
+      ui.profileMode=null;ui.profileDraftVals=null;
+      clearTargetDraft("pm-");clearTargetDraft("pc-");
+      render();break;
     case "manual-save-profile":{
       var mppr=JSON.parse(JSON.stringify(state.profile));
       var mpvals=applyManualDOM(mppr,"pm-");
@@ -3764,6 +4410,7 @@ document.addEventListener("click",function(ev){
         (state.targets&&state.targets.mode==="manual");
       saveManualTarget(mppr,mpvals,
         wasManual?"Edited my own target":"Switched to my own target");
+      clearTargetDraft("pm-");
       ui.profileMode=null;ui.profileDraftVals=null;window.scrollTo(0,0);render();
       toast("Target saved: "+fmt(state.targets.kcal)+" kcal/day — log history kept");break;}
 
@@ -3785,7 +4432,19 @@ document.addEventListener("click",function(ev){
       if(part2)readProfileForm(ui.wiz,"w-",part2);
       ui.wizStep=Math.max(1,ui.wizStep-1);window.scrollTo(0,0);render();break;}
     case "wiz-start":{
-      saveProfileAndTargets(ui.wiz,"First plan");
+      var wizDraft=ui.targetDrafts["c-"];
+      if(wizDraft&&targetDraftErrors(wizDraft).length){
+        toast(targetDraftErrors(wizDraft)[0]);break;}
+      if(wizDraft&&calcDraftTouched("c-",ui.wiz)){
+        var wizVals=targetDraftVals(wizDraft);
+        wizVals.name=ui.wiz.name;
+        wizVals.targetWeight=ui.wiz.targetWeight;
+        wizVals.autoAdjust=ui.wiz.autoAdjust;
+        saveManualTarget(ui.wiz,wizVals,"Calculated, then tweaked by you");
+      }else{
+        saveProfileAndTargets(ui.wiz,"First plan");
+      }
+      clearTargetDraft("c-");
       ui.wiz=null;ui.wizMode=null;ui.wizStep=1;ui.tab="today";ui.date=todayISO();
       getDay(ui.date,true);window.scrollTo(0,0);render();
       toast("Your targets are ready — add your first food");break;}
@@ -4013,7 +4672,8 @@ document.addEventListener("click",function(ev){
     case "act-includes-edit":
       closeModal();ui.tab="profile";startManualEdit();window.scrollTo(0,0);render();break;
     case "act-includes-recalc":
-      closeModal();ui.tab="profile";ui.profileMode="calc";window.scrollTo(0,0);render();break;
+      closeModal();ui.tab="profile";ui.profileMode="calc";
+      clearTargetDraft("pc-");window.scrollTo(0,0);render();break;
     case "act-includes-rest-now":
       state.activityBase="rest";save();showModal(activityTypeHTML());break;
     case "act-type":
@@ -4116,13 +4776,26 @@ document.addEventListener("click",function(ev){
       readProfileForm(pr,"p-","all");
       var perrs=validateProfile(pr);
       if(perrs.length){toast(perrs[0]);break;}
+      var pcDraft=ui.targetDrafts["pc-"];
+      if(pcDraft&&targetDraftErrors(pcDraft).length){
+        toast(targetDraftErrors(pcDraft)[0]);break;}
       var wasManualCalc=state.profile.targetMode==="manual"||
         (state.targets&&state.targets.mode==="manual");
-      saveProfileAndTargets(pr,wasManualCalc?
-        "Recalculated for me (switched from my own target)":
-        "Recalculated from profile");
+      if(pcDraft&&calcDraftTouched("pc-",pr)){
+        var pcVals=targetDraftVals(pcDraft);
+        pcVals.name=pr.name;pcVals.weight=pr.weight;pcVals.goal=pr.goal;
+        pcVals.targetWeight=pr.targetWeight;
+        pcVals.autoAdjust=pr.autoAdjust;
+        saveManualTarget(pr,pcVals,"Recalculated, then tweaked by you");
+      }else{
+        saveProfileAndTargets(pr,wasManualCalc?
+          "Recalculated for me (switched from my own target)":
+          "Recalculated from profile");
+      }
+      clearTargetDraft("pc-");
       ui.profileMode=null;
-      render();toast("Targets recalculated — log history kept");break;}
+      render();toast("Target saved: "+fmt(state.targets.kcal)+
+        " kcal/day — log history kept");break;}
     case "open-custom-form":{
       ui.editingCustomId=null;
       ui.customReturn=!!ui.picker;
@@ -4203,7 +4876,8 @@ document.addEventListener("click",function(ev){
         relinkSharedFoods(); /* an old backup regains its published checks */
         closeModal();
         ui.tab="today";ui.date=todayISO();ui.wiz=null;ui.wizMode=null;
-        ui.wizStep=1;ui.profileMode=null;render();
+        ui.wizStep=1;ui.profileMode=null;ui.profileDraftVals=null;
+        clearTargetDraft();render();
         toast("Backup imported");
       }break;}
     case "reset-1":
@@ -4230,7 +4904,8 @@ document.addEventListener("click",function(ev){
         localStorage.removeItem(LS_LAST_EXPORT);}catch(e){}
       sharedState.foods=[];sharedState.fetchedAt=null;sharedState.error=false;
       ui.tab="today";ui.date=todayISO();ui.wiz=null;ui.wizMode=null;
-      ui.wizStep=1;ui.profileMode=null;render();
+      ui.wizStep=1;ui.profileMode=null;ui.profileDraftVals=null;
+      clearTargetDraft();render();
       fetchSharedFoods(true);
       toast("All data deleted");break;
     case "modal-close":closeModal();break;
@@ -4268,11 +4943,10 @@ function fetchedVersionInfo(html){
   return{version:versionMatch?versionMatch[1]:"",
     build:buildMatch?parseInt(buildMatch[1],10):0};
 }
-function ownIndexURL(){
+function ownIndexPath(){
   var path=window.location.pathname||"/";
-  var indexPath=/\.html?$/i.test(path)?path:
+  return /\.html?$/i.test(path)?path:
     path.replace(/\/?$/,"/")+"index.html";
-  return new URL(indexPath,window.location.origin+"/");
 }
 function checkForAppUpdate(){
   if(typeof fetch!=="function"||!window.location||
@@ -4284,12 +4958,8 @@ function checkForAppUpdate(){
     if(window.location.hostname!==new URL(APP_URL).hostname)
       return Promise.resolve(false);
   }catch(e){return Promise.resolve(false);}
-  var url;
-  try{
-    url=ownIndexURL();
-    url.searchParams.set("update-check",String(Date.now()));
-  }catch(e){return Promise.resolve(false);}
-  return fetch(url.toString(),{method:"GET",cache:"no-store",
+  var url=ownIndexPath()+"?update-check="+Date.now();
+  return fetch(url,{method:"GET",cache:"no-store",
       credentials:"same-origin",headers:{"Accept":"text/html"}})
     .then(function(res){
       if(!res.ok)throw new Error("update check "+res.status);
@@ -4310,12 +4980,10 @@ function checkForAppUpdate(){
       }catch(e){
         return false; /* no loop guard available: never risk a reload loop */
       }
-      var reloadURL=new URL(window.location.pathname+
-        window.location.search+window.location.hash,
-        window.location.origin+"/");
-      reloadURL.searchParams.set("updated",String(remote.build));
-      reloadURL.searchParams.set("t",String(now));
-      window.location.replace(reloadURL.toString());
+      var reloadParams=new URLSearchParams(window.location.search);
+      reloadParams.set("updated",String(remote.build));
+      reloadParams.set("t",String(now));
+      window.location.search=reloadParams.toString();
       return true;
     })
     .catch(function(){return false;});
