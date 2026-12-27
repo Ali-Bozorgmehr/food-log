@@ -395,6 +395,45 @@ input.code-input{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospac
   border:1px solid #26262e;border-radius:20px;padding:16px 22px;margin-bottom:18px;
   color:var(--muted);font-weight:700;font-size:15.5px;line-height:1.5}
 .rn-missing b{color:var(--orange2)}
+
+.water-card{background:#17171c;border:1px solid #26262e;border-radius:20px;
+  padding:18px 22px;margin-bottom:18px}
+.water-card h2{font-size:18px;margin:0}
+.water-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.water-pct{font-size:22px;font-weight:900;color:#4cc3ff;font-variant-numeric:tabular-nums}
+.water-pct.ok{color:var(--green)}
+.water-big{font-size:24px;font-weight:900;margin:8px 0 2px;font-variant-numeric:tabular-nums}
+.water-left{font-size:16px;font-weight:800;color:#4cc3ff;margin:6px 0 0;font-variant-numeric:tabular-nums}
+.water-left.ok{color:var(--green)}
+.water-card .bar{height:16px;margin:12px 0 4px}
+.bar>i.water{background:#2196d6}
+.bar>i.water.ok{background:var(--green)}
+.water-quick{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin:16px 0 12px}
+.water-quick button{min-height:60px;padding:10px 6px;border-radius:14px;
+  border:1px solid #1f4a63;background:#10222e;color:var(--text);font-weight:900;
+  font-size:17px;font-variant-numeric:tabular-nums}
+.water-quick button span{display:block;font-size:13px;font-weight:700;color:#8fd4ff;margin-top:2px}
+.water-quick button:active{transform:scale(.98)}
+.water-custom{display:flex;gap:10px}
+.water-custom input{flex:1;min-width:0;text-align:center;font-weight:800}
+.water-custom .btn{flex:none}
+.water-entries{margin-top:14px;border-top:1px solid var(--line)}
+.water-entry{display:flex;align-items:center;gap:8px;padding:8px 0;
+  border-bottom:1px solid var(--line)}
+.water-entry .wmain{flex:1;min-width:0;font-weight:750;font-variant-numeric:tabular-nums}
+.water-entry .wtime{color:var(--muted);font-weight:650;font-size:14px}
+.water-entry button{min-height:44px;padding:8px 12px;border-radius:10px;
+  border:1px solid var(--line);background:var(--panel2);font-weight:750;font-size:14px}
+.water-entry button.danger{color:#ff8a7d;border-color:#5a2b27}
+.water-breakdown{color:var(--muted);font-size:15px;font-weight:700;margin:8px 0 0;font-variant-numeric:tabular-nums}
+.water-guide{color:var(--muted);font-size:14px;font-weight:650;margin:14px 0 0;line-height:1.5}
+.water-card details{margin-top:8px}
+.water-card details summary{min-height:44px;font-size:15px}
+.water-missing{display:block;width:100%;text-align:left;background:#10222e;
+  border:1px solid #1f4a63;border-radius:14px;padding:14px 16px;margin-top:14px;
+  color:var(--muted);font-weight:700;font-size:15.5px;line-height:1.5}
+.water-missing b{color:#8fd4ff}
+@media(max-width:480px){.water-card{padding:18px 16px}.water-big{font-size:21px}}
 </style>
 </head>
 <body>
@@ -421,10 +460,10 @@ var LS_SYNC_META = "foodLogByAli.syncMeta.v1";
 var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
 var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
-var VERSION = "27 Dec 2026 · Food Log by Ali · Real need";
+var VERSION = "27 Dec 2026 · Food Log by Ali · Water";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612272030;
+var BUILD_ID = 202612272140;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -612,6 +651,7 @@ function dayHasLog(day){
   if(!day)return false;
   if(day.weight!==""&&day.weight!=null)return true;
   if(day.activities&&day.activities.length)return true;
+  if(day.water&&day.water.length)return true;
   return !!(day.entries&&day.entries.length);
 }
 function activityMet(type,level){
@@ -741,6 +781,240 @@ function realNeedHTML(day){
       'Your goal target above is separate — that one includes your goal.</li>'+
     '</ol></details></section>';
 }
+
+/* ---------- daily water ----------
+   Required water TO DRINK for a day, considering food and goal:
+     total water need = 40 ml × body weight kg (latest weigh-in on
+       or before the day, else the profile weight)
+       + activity extra, prorated by minutes (steps walking already
+         stores its converted minutes): walking 250 ml/h, cross
+         trainer 600 ml/h, strength light 300 / moderate 500 /
+         heavy 700 ml/h
+       + goal extra: gain muscle +250 ml/day; lose / recomposition /
+         maintain +0 (hydration does not need a deficit)
+     estimated food water = per logged entry
+       max(0, grams − protein g − carbs g − fat g) × 0.95,
+       capped at 95% of grams (foods have no water field, so the
+       rest of the food weight is mostly water)
+     required to drink = total need − estimated food water,
+       never below 1,000 ml.
+   Example: 92 kg → 3,680 + heavy strength 70 min 817 = total 4,497;
+   food water ~900 → drink 3,597 ml. Greek yogurt 200 g
+   (P18 C8 F10) → (200−36)×0.95 ≈ 156 ml.
+   Drink entries are saved per day as day.water = [{id, ml, time?}],
+   so cloud/file backup include them and old days without water
+   simply start at 0 ml. */
+function waterRatePerHour(type,level){
+  if(type==="walking")return 250;
+  if(type==="cross")return 600;
+  if(type==="strength")
+    return level==="light"?300:level==="heavy"?700:500;
+  return 0;
+}
+function waterDrunk(day){
+  var total=0;
+  ((day&&day.water)||[]).forEach(function(w){total+=numOr(w.ml);});
+  return Math.round(total);
+}
+function entryFoodWaterMl(e){
+  var grams=numOr(e&&e.grams);
+  if(!(grams>0))return 0;
+  var m=entryMacros(e);
+  var est=Math.max(0,grams-m.p-m.c-m.f)*0.95;
+  return Math.min(est,0.95*grams);
+}
+function foodWaterMl(day){
+  var total=0;
+  ((day&&day.entries)||[]).forEach(function(e){
+    total+=entryFoodWaterMl(e);});
+  return total;
+}
+function waterGoal(day){
+  var goal=(day&&day.target&&day.target.goal)||
+    (state.profile&&state.profile.goal)||"maintain";
+  return{goal:goal,extraMl:goal==="gain"?250:0};
+}
+function waterInfo(day){
+  var items=[],activityMl=0;
+  ((day&&day.activities)||[]).forEach(function(a){
+    var rate=waterRatePerHour(a.type,a.level);
+    var ml=rate*numOr(a.minutes)/60;
+    activityMl+=ml;
+    items.push({activity:a,rate:rate,ml:ml});
+  });
+  var w=realNeedWeight(day);
+  var drunk=waterDrunk(day);
+  var foodMl=foodWaterMl(day);
+  var g=waterGoal(day);
+  if(!w)return{weightKg:null,weightSource:null,baseMl:null,
+    activityMl:activityMl,items:items,goal:g.goal,goalMl:g.extraMl,
+    foodMl:foodMl,totalNeed:null,required:null,floored:false,
+    drunk:drunk,pct:null,left:null};
+  var baseMl=40*w.kg;
+  var totalNeed=baseMl+activityMl+g.extraMl;
+  var rawDrink=totalNeed-foodMl;
+  var required=Math.round(Math.max(1000,rawDrink));
+  return{weightKg:w.kg,weightSource:w.source,baseMl:baseMl,
+    activityMl:activityMl,items:items,goal:g.goal,goalMl:g.extraMl,
+    foodMl:foodMl,totalNeed:totalNeed,rawDrink:rawDrink,
+    required:required,floored:rawDrink<1000,drunk:drunk,
+    pct:required>0?drunk/required*100:0,left:required-drunk};
+}
+function waterStepsHTML(day,info){
+  var isToday=day&&day.date===todayISO();
+  var h='<ol class="steps">';
+  if(info.weightKg){
+    h+='<li><b>Step 1 — Total base (drinks + food).</b> 40 ml × '+
+      fmtTargetNum(info.weightKg)+' kg = <b>'+fmt(info.baseMl)+
+      ' ml</b> ≈ '+(Math.round(info.baseMl/100)/10).toFixed(1)+' L '+
+      '<span class="muted">(weight: '+fmtTargetNum(info.weightKg)+
+      ' kg, '+esc(info.weightSource)+')</span></li>';
+  }else{
+    h+='<li><b>Step 1 — Total base (drinks + food).</b> 40 ml × '+
+      'your weight in kg. Add your weight in Profile to get your '+
+      'number.</li>';
+  }
+  h+='<li><b>Step 2 — Activity extra.</b> ';
+  if(info.items.length){
+    h+=info.items.map(function(it){
+      var a=it.activity;
+      return esc(activityTitle(a))+' '+a.minutes+' min'+
+        (a.steps?' ('+fmt(a.steps)+' steps)':'')+': '+it.rate+
+        ' ml/h × '+a.minutes+' ÷ 60 = '+fmt(it.ml)+' ml';
+    }).join('<br>')+'<br>Total activity extra: <b>+'+
+      fmt(info.activityMl)+' ml</b>.';
+  }else{
+    h+='No activity logged '+(isToday?"today":"that day")+
+      ': <b>+0 ml</b>. Walking adds 250 ml/h, cross trainer '+
+      '600 ml/h, strength light 300 / moderate 500 / heavy '+
+      '700 ml/h.';
+  }
+  h+='</li>';
+  h+='<li><b>Step 3 — Goal.</b> '+esc(goalLabel(info.goal))+': <b>'+
+    (info.goalMl?'+'+fmt(info.goalMl)+' ml/day':'+0 ml')+'</b>'+
+    (info.goalMl?' for gaining muscle.':
+      ' — hydration does not need a deficit.')+
+    (info.totalNeed!=null?'<br>Total water need: '+fmt(info.baseMl)+
+      ' + '+fmt(info.activityMl)+' activity + '+fmt(info.goalMl)+
+      ' goal = <b>'+fmt(info.totalNeed)+' ml</b>.':'')+'</li>';
+  var foodEntries=((day&&day.entries)||[]).filter(function(e){
+    return numOr(e.grams)>0;});
+  h+='<li><b>Step 4 — Estimated water from food.</b> Per food: '+
+    '(grams − protein − carbs − fat) × 0,95. Example: Greek yogurt '+
+    '200 g (P18 C8 F10) → (200 − 36) × 0,95 ≈ 156 ml.';
+  if(foodEntries.length){
+    h+='<br>'+foodEntries.map(function(e){
+      return esc(entryDisplayName(e))+' '+fmtGrams(e.grams)+
+        ' g → ~'+fmt(entryFoodWaterMl(e))+' ml';
+    }).join('<br>')+'<br>Food water '+(isToday?"today":"that day")+
+      ': <b>~'+fmt(info.foodMl)+' ml estimated</b>.';
+  }else{
+    h+='<br>No food logged yet: <b>~0 ml</b>. As you log food, '+
+      'required drinking goes down.';
+  }
+  h+='</li>';
+  if(info.required!=null){
+    h+='<li><b>Step 5 — Required to drink.</b> Total need '+
+      fmt(info.totalNeed)+' − food water ~'+fmt(info.foodMl)+' = '+
+      fmt(info.rawDrink)+' ml'+
+      (info.floored?', raised to the minimum <b>1,000 ml</b>':
+        ' = <b>'+fmt(info.required)+' ml to drink</b>')+'.</li>';
+  }else{
+    h+='<li><b>Step 5 — Required to drink.</b> Total need − '+
+      'estimated food water, never below 1,000 ml.</li>';
+  }
+  return h+'</ol>';
+}
+function waterHTML(day){
+  var info=waterInfo(day);
+  var isToday=day&&day.date===todayISO();
+  var entries=day.water||[];
+  var reached=info.required!=null&&info.drunk>=info.required;
+  var h='<section class="water-card" id="water-card" '+
+    'aria-label="Water to drink">'+
+    '<div class="water-head"><h2>Water to drink</h2>'+
+    (info.pct!=null?'<span class="water-pct'+(reached?' ok':'')+'">'+
+      r0(info.pct)+'%</span>':'')+'</div>';
+  if(info.required!=null){
+    h+='<p class="water-big">'+fmt(info.drunk)+' / '+
+      fmt(info.required)+' ml · '+r0(info.pct)+'%</p>'+
+      '<div class="bar"><i class="water'+(reached?' ok':'')+
+      '" style="width:'+clamp(info.pct,0,100)+'%"></i></div>'+
+      '<p class="water-left'+(reached?' ok':'')+'">'+
+      (reached?'Goal reached ✓'+(info.drunk>info.required?
+        ' +'+fmt(info.drunk-info.required)+' ml':'')
+        :fmt(info.left)+' ml left')+'</p>'+
+      '<p class="water-breakdown">Total need '+fmt(info.totalNeed)+
+      ' − food water ~'+fmt(info.foodMl)+
+      (info.floored?' → minimum drink 1,000 ml'
+        :' = drink '+fmt(info.rawDrink)+' ml')+'</p>';
+  }else{
+    h+='<p class="water-big">'+fmt(info.drunk)+' ml drunk</p>'+
+      '<p class="water-breakdown">Food water so far: ~'+
+      fmt(info.foodMl)+' ml estimated</p>'+
+      '<button class="water-missing" data-action="goto-real-need">'+
+      '<b>Required to drink: 40 ml × your weight</b> + activity '+
+      'and goal extra − estimated food water.<br>'+
+      'Add your weight in Profile body data to see your required '+
+      'ml ›</button>';
+  }
+  h+='<div class="water-quick" role="group" aria-label="Add water">'+
+    '<button data-action="water-add" data-ml="200">+200 ml<span>glass</span></button>'+
+    '<button data-action="water-add" data-ml="250">+250 ml<span>glass</span></button>'+
+    '<button data-action="water-add" data-ml="500">+500 ml<span>bottle</span></button>'+
+    '</div>'+
+    '<div class="water-custom">'+
+    '<input type="text" inputmode="numeric" id="water-custom" '+
+    'placeholder="Custom ml, e.g. 330" autocomplete="off" '+
+    'aria-label="Custom water amount in ml, 1 to 2000">'+
+    '<button class="btn" data-action="water-custom">+ Add</button></div>';
+  if(entries.length){
+    h+='<div class="water-entries">'+entries.map(function(w){
+      return '<div class="water-entry"><span class="wmain">'+
+        fmt(w.ml)+' ml'+
+        (w.time?' <span class="wtime">· '+esc(w.time)+'</span>':'')+
+        '</span>'+
+        '<button data-action="water-edit" data-id="'+esc(w.id)+'" '+
+        'aria-label="Edit '+fmt(w.ml)+' ml water entry">Edit</button>'+
+        '<button class="danger" data-action="water-delete" data-id="'+
+        esc(w.id)+'" aria-label="Delete '+fmt(w.ml)+
+        ' ml water entry">Delete</button></div>';
+    }).join("")+'</div>'+
+    '<button class="quiet-btn" data-action="water-undo">Undo last (+'+
+      fmt(entries[entries.length-1].ml)+' ml)</button>';
+  }else{
+    h+='<p class="muted" style="margin:14px 0 0">Nothing yet '+
+      (isToday?"today":"that day")+
+      '. Tap +200, +250 or +500 ml each time you drink.</p>';
+  }
+  h+='<details><summary>How is required drinking calculated?</summary>'+
+    waterStepsHTML(day,info)+'</details>'+
+    '<p class="water-guide">Food water is estimated from food '+
+    'weight minus protein/carbs/fat. Drink to thirst; pale-yellow '+
+    'urine is a good sign.</p>'+
+    '</section>';
+  return h;
+}
+function waterEditHTML(w){
+  return '<div class="spread"><h2 style="margin:0">Edit water</h2>'+
+    '<button class="btn small" data-action="modal-close" aria-label="Close">× Close</button></div>'+
+    (w.time?'<p class="muted" style="margin:10px 0 0">Added at '+esc(w.time)+'</p>':'')+
+    '<label class="field" style="margin-top:18px"><span>Amount (ml)</span>'+
+    '<input type="text" inputmode="numeric" id="water-edit-ml" value="'+
+    esc(w.ml)+'" autocomplete="off" '+
+    'aria-label="Water amount in ml, 1 to 2000" '+
+    'style="min-height:72px;font-size:32px;font-weight:900;text-align:center"></label>'+
+    '<div class="sheet-actions">'+
+    '<button class="btn primary" data-action="water-edit-save" data-id="'+
+    esc(w.id)+'">Save</button>'+
+    '<button class="btn danger" data-action="water-delete" data-id="'+
+    esc(w.id)+'">Delete entry</button>'+
+    '<button class="btn" data-action="modal-close">Cancel</button></div>';
+}
+function validWaterMl(raw){
+  var ml=Math.round(parseNum(raw));
+  return(!isNaN(ml)&&ml>=1&&ml<=2000)?ml:0;
+}
 /* Weight for the activity formula: this day's weight, else the latest
    daily weight, else the profile weight, else null (ask once). */
 function weightForActivity(day){
@@ -784,6 +1058,20 @@ function sanitizeActivities(list){
     out.push(item);
   });
   return out.slice(0,50);
+}
+function sanitizeWater(list){
+  if(!Array.isArray(list))return[];
+  var out=[];
+  list.forEach(function(w){
+    if(!w||typeof w!=="object")return;
+    var ml=Math.round(+w.ml);
+    if(isNaN(ml)||ml<1||ml>10000)return;
+    var item={id:/^[A-Za-z0-9-]{1,64}$/.test(String(w.id||""))?String(w.id):uid(),
+      ml:ml};
+    if(/^([01]\d|2[0-3]):[0-5]\d$/.test(String(w.time||"")))item.time=String(w.time);
+    out.push(item);
+  });
+  return out.slice(0,200);
 }
 function nowTime(){var d=new Date();
   return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");}
@@ -870,6 +1158,7 @@ function sanitizeDay(day){
   day.weight=numOrEmpty(day.weight,500);
   delete day.training; delete day.steps; delete day.sleep;
   day.activities=sanitizeActivities(day.activities);
+  day.water=sanitizeWater(day.water);
   if(day.target)day.target=sanitizeTargets(day.target);
   delete day.mealIds; /* old backups: meals flatten into the one day list */
   day.entries=(Array.isArray(day.entries)?day.entries:[]).filter(function(e){
@@ -999,11 +1288,12 @@ function getDay(iso,create){
     if(!create||!state.profile||!state.targets)return null;
     day={date:iso,
       target:JSON.parse(JSON.stringify(state.targets)),entries:[],weight:"",
-      activities:[]};
+      activities:[],water:[]};
     state.days[iso]=day;save();return day;
   }
   if(!day.target&&state.targets)day.target=JSON.parse(JSON.stringify(state.targets));
   if(!Array.isArray(day.activities))day.activities=[];
+  if(!Array.isArray(day.water))day.water=[];
   return day;
 }
 function applyTargetsToFuture(){
@@ -2293,7 +2583,7 @@ function cloudBackupSectionHTML(){
     '<p class="muted" style="margin-top:0">Your data is saved privately with your backup code. '+
     'Delete the icon, reinstall, enter the code, everything returns.</p>';
   if(!syncCode()){
-    h+='<p class="small muted">My foods, your food log, activities, weight and target '+
+    h+='<p class="small muted">My foods, your food log, water, activities, weight and target '+
       'back up automatically after every change. No account or email — the code is the '+
       'only key, and the server stores only a hash of it, never the code itself.</p>'+
       '<div class="profile-actions">'+
@@ -2449,7 +2739,7 @@ function shareBackupCode(){
 }
 function cloudRestoreModalHTML(error){
   return '<h2>Restore from backup code</h2>'+
-    '<p class="muted">Enter the backup code you saved. Your my foods, food log, '+
+    '<p class="muted">Enter the backup code you saved. Your my foods, food log, water, '+
     'activities, weight and target will come back.</p>'+
     '<label class="field"><span>Backup code</span>'+
     '<input type="text" id="cloud-restore-input" class="code-input" '+
@@ -3059,7 +3349,7 @@ function scalesHTML(day){
       hasAct?"+"+t.carbsAdd+" g from activity · base "+fmt(day.target.carbs)+" g":"")+
     scaleHTML("f","Fat",e.f,t.fat,"g",
       hasAct?"+"+t.fatAdd+" g from activity · base "+fmt(day.target.fat)+" g":"")+
-    '</section>'+realNeedHTML(day);
+    '</section>'+realNeedHTML(day)+waterHTML(day);
 }
 function updateScalesUI(day){
   var hero=document.querySelector(".hero");
@@ -3067,7 +3357,8 @@ function updateScalesUI(day){
   var tmp=document.createElement("div");tmp.innerHTML=scalesHTML(day);
   var fresh=Array.prototype.slice.call(tmp.children);
   var old=[hero,document.querySelector(".macros"),
-    document.querySelector(".real-need,.rn-missing")].filter(Boolean);
+    document.querySelector(".real-need,.rn-missing"),
+    document.querySelector(".water-card")].filter(Boolean);
   old.forEach(function(el,i){if(fresh[i])el.replaceWith(fresh[i]);});
 }
 function entryHTML(e,target){
@@ -3097,6 +3388,8 @@ function entrySheetHTML(e,day){
     (e.time?' · '+esc(e.time):'')+'</p>'+noteFullHTML(entryNote(e))+
     '<p class="sheet-macros">'+fmt(m.kcal)+' kcal · P '+fmt(m.p)+' g · C '+fmt(m.c)+' g · F '+fmt(m.f)+' g</p>'+
     '<p class="sheet-pct">'+pct+'% of '+(day.date===todayISO()?"today's":"the day's")+' calories</p>'+
+    (e.grams?'<p class="muted" style="text-align:center;margin:8px 0 0">~'+
+      fmt(entryFoodWaterMl(e))+' ml water in this food (estimated)</p>':'')+
     '<div class="sheet-actions">'+
     '<button class="btn primary" data-action="edit-entry" data-id="'+esc(e.id)+'">'+
       (e.totals?'Edit':'Edit grams')+'</button>'+
@@ -3145,7 +3438,9 @@ function activitySectionHTML(day){
       acts.map(activityRowHTML).join("")+'</div>'+
       '<p class="muted" style="margin:0 2px 14px">Activity adds <b>+'+fmt(tot.kcal)+
       ' kcal</b> to '+(day.date===todayISO()?"today's":"this day's")+' target: carbs +'+
-      tot.carbs+' g, fat +'+tot.fat+' g. Protein does not change.</p>';
+      tot.carbs+' g, fat +'+tot.fat+' g. Protein does not change. '+
+      'Total water need includes +'+fmt(waterInfo(day).activityMl)+
+      ' ml for activity.</p>';
   }else{
     h+='<div class="empty-list">No activity yet. Add walking or training and '+
       (day.date===todayISO()?"today's":"this day's")+' target goes up.</div>';
@@ -3254,7 +3549,9 @@ function activityPreviewHTML(){
       esc(c.error)+'</p></div>';
   var h='<div class="act-preview">'+
     '<div class="akcal">+'+fmt(c.kcal)+' kcal</div>'+
-    '<div class="amacro">Carbs +'+c.carbs+' g · Fat +'+c.fat+' g · Protein unchanged</div>';
+    '<div class="amacro">Carbs +'+c.carbs+' g · Fat +'+c.fat+' g · Protein unchanged</div>'+
+    '<div class="amacro" style="color:#4cc3ff">Total water need +'+
+    fmt(waterRatePerHour(d.type,c.level)*c.minutes/60)+' ml</div>';
   if(c.steps)
     h+='<div class="aformula">'+fmt(c.steps)+' steps × 0.75 m = '+
       r1(stepsDistanceKm(c.steps))+' km · '+r1(stepsDistanceKm(c.steps))+
@@ -3377,7 +3674,7 @@ function weightLogHTML(day){
     'Morning, after the toilet, before eating. Leave empty and save to remove a day.</p></section>';
 }
 function weekSummary(endISO){
-  var kcal=[],pro=[],weights=[],actKcal=0,actDays=0;
+  var kcal=[],pro=[],weights=[],actKcal=0,actDays=0,waterMl=0,waterDays=0;
   for(var i=6;i>=0;i--){
     var day=state.days[addDays(endISO,-i)];
     if(!day)continue;
@@ -3386,13 +3683,16 @@ function weekSummary(endISO){
     var at=activityTotals(day);
     if(at.kcal>0){actKcal+=at.kcal;actDays++;}
     if(!isBlankVal(day.weight)&&numOr(day.weight)>0)weights.push(numOr(day.weight));
+    var wd=waterDrunk(day);
+    if(wd>0){waterMl+=wd;waterDays++;}
   }
   function avg(a){return a.length?a.reduce(function(x,y){return x+y;},0)/a.length:null;}
   var streak=0,iso=endISO;
   while(dayHasLog(state.days[iso])){streak++;iso=addDays(iso,-1);}
   return{avgKcal:avg(kcal),avgProtein:avg(pro),avgWeight:avg(weights),
     streak:streak,eatDays:kcal.length,weightDays:weights.length,
-    actKcal:actKcal,actDays:actDays};
+    actKcal:actKcal,actDays:actDays,
+    avgWater:waterDays?waterMl/waterDays:null,waterDays:waterDays};
 }
 
 function todayHTML(){
@@ -3423,6 +3723,15 @@ function daySummaryText(day){
   var rn=realNeed(day);
   if(rn)lines.push("Real need (no goal): rest "+fmt(rn.rest)+" + activity "+
     fmt(rn.activity)+" = "+fmt(rn.need)+" kcal · "+realNeedDiffText(rn).text);
+  var wi=waterInfo(day);
+  if(wi.drunk>0||wi.required!=null)
+    lines.push("Water to drink: "+fmt(wi.drunk)+" ml drunk"+
+      (wi.required!=null?" of "+fmt(wi.required)+" ml required ("+
+        r0(wi.pct)+"%)"+
+        (wi.left>0?" · "+fmt(wi.left)+" ml left":" · goal reached ✓")+
+        " · total need "+fmt(wi.totalNeed)+" − food water ~"+
+        fmt(wi.foodMl)+" ml estimated"
+        :" · food water ~"+fmt(wi.foodMl)+" ml estimated"));
   if(day.weight)lines.push("Weight: "+r1(numOr(day.weight))+" kg");
   lines.push("Day total: "+fmt(e.kcal)+" kcal ("+pct(e.kcal,t.kcal)+"%) · P "+fmt(e.p)+
     " g ("+pct(e.p,t.protein)+"%) · C "+fmt(e.c)+" g ("+pct(e.c,t.carbs)+"%) · F "+
@@ -3810,17 +4119,22 @@ function progressHTML(){
     '</div>'+
     (ws.actKcal?'<p class="muted" style="margin:16px 0 0">Activity added +'+fmt(ws.actKcal)+
       ' kcal over '+ws.actDays+' day'+(ws.actDays===1?"":"s")+' this week.</p>':'')+
+    (ws.avgWater?'<p class="muted" style="margin:10px 0 0">Water: average '+
+      fmt(ws.avgWater)+' ml/day over '+ws.waterDays+' day'+
+      (ws.waterDays===1?"":"s")+' this week.</p>':'')+
     '</section>';
   var hist=Object.keys(state.days).filter(function(iso){return dayHasLog(state.days[iso]);})
     .sort().reverse().slice(0,30);
   if(hist.length){
     h+='<section class="card"><h2>History</h2><p class="muted">Tap a day to view or edit it.</p>';
     hist.forEach(function(iso){
-      var d=state.days[iso],e=eatenMacros(d),act=activityTotals(d);
+      var d=state.days[iso],e=eatenMacros(d),act=activityTotals(d),wi=waterInfo(d);
       h+='<button class="btn histrow" data-action="goto-date" data-date="'+iso+'">'+
         '<span>'+prettyDate(iso)+' · '+parseISO(iso).toLocaleDateString("en-GB",{day:"numeric",month:"short"})+'</span>'+
         '<span class="small muted">'+(d.weight?r1(+d.weight)+" kg · ":"")+(e.kcal?fmt(e.kcal)+" kcal":"")+
         (act.kcal?" · +"+fmt(act.kcal)+" activity":"")+
+        (wi.drunk?" · 💧 "+fmt(wi.drunk)+" ml"+
+          (wi.pct!=null?" ("+r0(wi.pct)+"%)":""):"")+
         '</span></button>';
     });
     h+='</section>';
@@ -4075,7 +4389,9 @@ function realNeedSectionHTML(){
       '<b>'+fmt(rn.rest)+' kcal</b> (BMR '+fmt(rn.bmr)+' × 1.2, no goal '+
       'deficit or surplus). On Today, your logged activity is added to '+
       'this, so you can see your true deficit or surplus next to your '+
-      'goal target.</p>';
+      'goal target. Your weight also sets required water on Today '+
+      '(40 ml × kg total need + activity/goal extra − estimated '+
+      'food water).</p>';
   }else{
     h+='<p class="muted" style="margin-top:0">Add your sex, age, height '+
       'and weight and Today will also show your <b>real need</b>: rest '+
@@ -4167,7 +4483,7 @@ function profileHTML(){
   h+='<section class="card" id="cloud-backup-section">'+cloudBackupSectionHTML()+'</section>';
   h+=shareSectionHTML();
   h+='<section class="card"><h2>Backup file</h2>'+
-    '<p class="muted">Export a file copy of your log, weight, activities and my foods, or import one.</p>'+
+    '<p class="muted">Export a file copy of your log, weight, water, activities and my foods, or import one.</p>'+
     '<div id="backup-reminder">'+backupReminderHTML()+'</div>'+
     '<div class="notice"><strong>With cloud backup on, deleting the Home Screen icon loses nothing — '+
     'reinstall and enter your backup code. Without it, deleting the icon can delete your data. '+
@@ -4195,8 +4511,9 @@ function helpHTML(){
    '<li><b>Shared foods.</b> Your foods are private to you. Shared foods are published by Ali. Foods you register are private — nobody else sees them. Only Ali publishes foods into “Shared by Ali”, and everyone using the app can add those to their day.</li>'+
    '<li><b>Add activity any time of day.</b> Tap “＋ Add activity” on Today: <b>Walking</b> (low, moderate or high speed + minutes, or enter steps — 10,000 steps ≈ 7.5 km ≈ 94 min at moderate speed), <b>Cross trainer</b> (minutes) or <b>Strength training</b> (light, moderate or heavy + minutes). Morning walk and evening training both count, and the target recalculates immediately. Extra kcal = (MET − 1) × your weight × hours — MET − 1 because resting burn is already in your base. The extra splits 75% to carbs and 25% to fat; <b>protein does not change with activity</b>. Tap an activity to edit or delete it; past days work the same with the date arrows.</li>'+
    '<li><b>Goal target vs real need.</b> The big card is your <b>goal target</b> (rest-day base with your goal adjustment, plus activity). Under the macros, <b>Real need (no goal)</b> shows rest maintenance (BMR × 1.2, no deficit or surplus) + the same activity — eaten minus real need is your true deficit or surplus. Example: rest 2,269 + activity 705 = real need 2,974 kcal; eaten 2,625 → deficit −349 kcal, even if your goal target that day was lower. Within ±50 kcal it says “About maintenance”. Tap “How is this calculated?” for every step. Manual-target users: add sex, age, height and weight in Profile — it only feeds real need, your goal target does not change.</li>'+
+   '<li><b>Drink water step by step.</b> The <b>Water to drink</b> card on Today shows how much you drank, your required drinking ml and % — for example 1,250 / 3,597 ml · 35%, with a quiet breakdown: “Total need 4,497 − food water ~900 = drink 3,597 ml”. Total water need = 40 ml × your weight in kg (92 kg → 3,680 ml) + activity extra (walking 250 ml/h, cross trainer 600 ml/h, strength light 300 / moderate 500 / heavy 700 ml/h, prorated by minutes; heavy strength 70 min adds about 817 ml) + goal extra (gain muscle +250 ml/day; lose, recomposition and maintain +0 — hydration does not need a deficit). Estimated water from your logged foods is subtracted: per food, (grams − protein − carbs − fat) × 0,95 — Greek yogurt 200 g (P18 C8 F10) gives about 156 ml, an apple about 139 ml, protein powder almost none. Required to drink is never below 1,000 ml and updates live as you log food or activity. Tap <b>+200 ml</b> (glass), <b>+250 ml</b> or <b>+500 ml</b> (bottle), or enter a custom amount (1–2,000 ml) each time you drink. Entries show the time; edit, delete or undo the last one any time, also on past days with the date arrows. Progress History shows each day\'s water ml and %. Food water is estimated from food weight minus protein/carbs/fat. Drink to thirst; pale-yellow urine is a good sign.</li>'+
    '<li><b>Log your weight</b> once a day in Progress. Your latest weight is used in the activity calculation.</li>'+
-   '<li><b>Cloud backup.</b> In Profile, turn on cloud backup and save your backup code somewhere safe — it is the only key. Your my foods, food log, activities, weight and target then back up automatically after every change. Delete the Home Screen icon, reinstall, tap “I have a backup code”, enter the code, and everything returns. No account or email; the server stores only a hash of your code, never the code itself. The Shared by Ali list is already safe on the server.</li>'+
+   '<li><b>Cloud backup.</b> In Profile, turn on cloud backup and save your backup code somewhere safe — it is the only key. Your my foods, food log, water, activities, weight and target then back up automatically after every change. Delete the Home Screen icon, reinstall, tap “I have a backup code”, enter the code, and everything returns. No account or email; the server stores only a hash of your code, never the code itself. The Shared by Ali list is already safe on the server.</li>'+
    '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating — also from your own manual target. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself, and you can turn auto-adjust off in Profile.</li>'+
    '</ol>'+
    '<p><b>Weighing food:</b> the values you enter are per 100 g as eaten — dry and cooked are very different, so enter the food the way you weigh it. Weigh oil, peanut butter, cheese, rice and pasta for the first 2 weeks — oil is the most common hidden calorie.</p>'+
@@ -4416,9 +4733,17 @@ document.addEventListener("change",function(ev){
 document.addEventListener("keydown",function(ev){
   if(ev.key==="Enter"&&ev.target&&ev.target.id==="cloud-restore-input"){
     ev.preventDefault();findCloudBackup();}
+  if(ev.key==="Enter"&&ev.target&&ev.target.id==="water-custom"){
+    ev.preventDefault();
+    var wb=document.querySelector('[data-action="water-custom"]');
+    if(wb)wb.click();}
+  if(ev.key==="Enter"&&ev.target&&ev.target.id==="water-edit-ml"){
+    ev.preventDefault();
+    var wsb=document.querySelector('[data-action="water-edit-save"]');
+    if(wsb)wsb.click();}
 });
 document.addEventListener("focusin",function(ev){
-  if(ev.target.id==="amount-grams")ev.target.select();
+  if(ev.target.id==="amount-grams"||ev.target.id==="water-edit-ml")ev.target.select();
   var prefix=targetPrefixOf(ev.target.id);
   if(prefix){
     var field=ev.target.id.slice(prefix.length);
@@ -4939,6 +5264,64 @@ document.addEventListener("click",function(ev){
       save();closeModal();render();
       toast("Deleted "+(da?activityTitle(da):"activity")+
         " — target now "+fmt(effectiveTarget(day).kcal)+" kcal");
+      break;}
+
+    case "water-add":{
+      var wml=validWaterMl(el.dataset.ml);
+      if(!wml)break;
+      day=currentDay();day.water=day.water||[];
+      var went={id:uid(),ml:wml};
+      if(ui.date===todayISO())went.time=nowTime();
+      day.water.push(went);save();render();
+      toast("+"+fmt(wml)+" ml water · "+fmt(waterDrunk(day))+" ml "+
+        (ui.date===todayISO()?"today":"that day"));
+      break;}
+    case "water-custom":{
+      var winput=document.getElementById("water-custom");
+      var wcml=validWaterMl(winput?winput.value:"");
+      if(!wcml){toast("Enter water between 1 and 2,000 ml, for example 330");
+        if(winput)winput.focus();break;}
+      day=currentDay();day.water=day.water||[];
+      var wcent={id:uid(),ml:wcml};
+      if(ui.date===todayISO())wcent.time=nowTime();
+      day.water.push(wcent);save();render();
+      toast("+"+fmt(wcml)+" ml water · "+fmt(waterDrunk(day))+" ml "+
+        (ui.date===todayISO()?"today":"that day"));
+      break;}
+    case "water-undo":{
+      day=currentDay();day.water=day.water||[];
+      var wlast=day.water.pop();
+      if(!wlast){toast("No water entry to undo");break;}
+      save();render();
+      toast("Removed last water entry (+"+fmt(wlast.ml)+" ml) · "+
+        fmt(waterDrunk(day))+" ml left logged");
+      break;}
+    case "water-edit":{
+      day=currentDay();
+      var wed=(day.water||[]).filter(function(x){return x.id===el.dataset.id;})[0];
+      if(wed){showModal(waterEditHTML(wed));
+        var wei=document.getElementById("water-edit-ml");
+        if(wei)wei.focus();}
+      break;}
+    case "water-edit-save":{
+      var weinput=document.getElementById("water-edit-ml");
+      var weml=validWaterMl(weinput?weinput.value:"");
+      if(!weml){toast("Enter water between 1 and 2,000 ml, for example 330");
+        if(weinput)weinput.focus();break;}
+      day=currentDay();
+      var wet=(day.water||[]).filter(function(x){return x.id===el.dataset.id;})[0];
+      if(wet)wet.ml=weml;
+      save();closeModal();render();
+      toast("Water saved · "+fmt(waterDrunk(day))+" ml "+
+        (ui.date===todayISO()?"today":"that day"));
+      break;}
+    case "water-delete":{
+      day=currentDay();
+      var wdel=(day.water||[]).filter(function(x){return x.id===el.dataset.id;})[0];
+      day.water=(day.water||[]).filter(function(x){return x.id!==el.dataset.id;});
+      save();closeModal();render();
+      toast("Deleted "+(wdel?fmt(wdel.ml)+" ml water":"water entry")+" · "+
+        fmt(waterDrunk(day))+" ml left logged");
       break;}
     case "copy-summary":{
       if(!state.profile){toast("Set up your profile first");break;}
