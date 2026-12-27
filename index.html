@@ -342,6 +342,24 @@ function entryDisplayName(e){return displayName(e&&e.name,e&&e.brand);}
 function r0(n){return Math.round(n);}
 function r1(n){return Math.round(n*10)/10;}
 function fmt(n){return r0(n).toLocaleString("en-GB");}
+/* Decimal comma or dot, both work everywhere: "1,1", "1.1", "1,", ",5",
+   " 93,4 " all parse; letters or two separators ("1,2,3") are NaN so the
+   existing validation rejects them gently instead of saving a wrong value. */
+function parseNum(v){
+  if(typeof v==="number")return v;
+  if(v==null)return NaN;
+  var t=String(v).trim().replace(/\s+/g,"");
+  if(!/^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/.test(t))return NaN;
+  return parseFloat(t.replace(",","."));
+}
+function numOr(v,fb){var n=parseNum(v);return isNaN(n)?(fb||0):n;}
+/* Normalize a typed value for saving/preview: valid -> number, blank -> "",
+   invalid -> keep the raw text so validation can reject it (never guess). */
+function normNumVal(v){
+  if(v==null||String(v).trim()==="")return "";
+  var n=parseNum(v);return isNaN(n)?String(v).trim():n;
+}
+function fmtGrams(g){g=numOr(g);return (Math.round(g*10)/10).toString();}
 function clamp(n,a,b){return Math.max(a,Math.min(b,n));}
 function uid(){return "e"+Date.now().toString(36)+Math.floor(Math.random()*1e6).toString(36);}
 function todayISO(){return isoOf(new Date());}
@@ -384,9 +402,9 @@ function macroText(m){return fmt(m.kcal)+' kcal · P '+fmt(m.p)+' · C '+fmt(m.c
    No meals: old entries with a meal field simply flatten into the day list.
    Brand is a snapshot: editing/deleting the food later never rewrites history. */
 function entryMacros(e){
-  if(e.totals)return{kcal:+e.totals.kcal||0,p:+e.totals.p||0,c:+e.totals.c||0,
-    f:+e.totals.f||0};
-  return macrosOfPer100(e.per100||{},+e.grams||0);
+  if(e.totals)return{kcal:numOr(e.totals.kcal),p:numOr(e.totals.p),
+    c:numOr(e.totals.c),f:numOr(e.totals.f)};
+  return macrosOfPer100(e.per100||{},numOr(e.grams));
 }
 function eatenMacros(day){
   var t={kcal:0,p:0,c:0,f:0};
@@ -431,7 +449,7 @@ function sanitizeCustomFoods(list){
 }
 function customFoodObj(cf){
   return{id:cf.id,name:cf.name,brand:cleanBrand(cf.brand),
-    k:+cf.k||0,p:+cf.p||0,c:+cf.c||0,f:+cf.f||0,custom:true,serve:null};
+    k:numOr(cf.k),p:numOr(cf.p),c:numOr(cf.c),f:numOr(cf.f),custom:true,serve:null};
 }
 function migrateDay(day,customById){
   if(!day||typeof day!=="object")return day;
@@ -599,13 +617,13 @@ function defaultProfile(){return{name:"",targetMode:"calculated",autoAdjust:true
   goal:"recomposition",targetWeight:"",speed:"moderate"};}
 
 function calculate(pr){
-  var w=+pr.weight,h=+pr.height,age=+pr.age;
+  var w=numOr(pr.weight),h=numOr(pr.height),age=numOr(pr.age);
   var bmr = pr.sex==="male" ? 10*w+6.25*h-5*age+5 : 10*w+6.25*h-5*age-161;
   var base = pr.job==="desk"?1.24 : pr.job==="feet"?1.36 : 1.50;
-  var steps=+pr.steps||0;
+  var steps=numOr(pr.steps);
   var stepsAdj = steps<4000?-0.02 : steps<8000?0 : steps<12000?0.02 : 0.05;
   var coeff = pr.intensity==="easy"?0.14 : pr.intensity==="hard"?0.30 : 0.22;
-  var trainAdj = (+pr.trainDays||0)*((+pr.trainMinutes||0)/60)*coeff/7;
+  var trainAdj = numOr(pr.trainDays)*(numOr(pr.trainMinutes)/60)*coeff/7;
   var factor = clamp(base+stepsAdj+trainAdj,1.20,2.00);
   var tdee = bmr*factor;
   var adj=0,adjWhy="";
@@ -631,10 +649,10 @@ function calculate(pr){
   if(kcal<floor){kcal=floor;
     warnings.push("Calculated calories were under the safety floor, so they were raised to "+fmt(floor)+" kcal. Do not go lower without professional guidance.");}
   kcal=Math.round(kcal/10)*10;
-  var targetW=+pr.targetWeight||0;
+  var targetW=numOr(pr.targetWeight);
   var protein,proteinWhy;
-  if((pr.goal==="lose"||pr.goal==="recomposition")&&+pr.bodyfat>0){
-    var lean=w*(1-(+pr.bodyfat)/100);protein=2.6*lean;
+  if((pr.goal==="lose"||pr.goal==="recomposition")&&numOr(pr.bodyfat)>0){
+    var lean=w*(1-numOr(pr.bodyfat)/100);protein=2.6*lean;
     proteinWhy="2.6 g × lean mass "+r1(lean)+" kg (weight minus "+pr.bodyfat+"% body fat)";}
   else if(pr.goal==="lose"||pr.goal==="recomposition"){
     var basis=targetW>0?targetW:w;protein=2.2*basis;
@@ -673,7 +691,7 @@ function calcStepsHTML(pr,t){
     ' = 10×'+pr.weight+' + 6.25×'+pr.height+' − 5×'+pr.age+(pr.sex==="male"?" + 5":" − 161")+
     ' = <b>'+fmt(t.bmr)+' kcal</b>. This is what your body uses at complete rest.</li>';
   html+='<li><b>Step 2 — Activity factor.</b> '+jobLabel+' = '+t.base.toFixed(2)+
-    '; steps ('+fmt(+pr.steps||0)+'/day) '+(t.stepsAdj>=0?"+":"")+t.stepsAdj.toFixed(2)+
+    '; steps ('+fmt(numOr(pr.steps))+'/day) '+(t.stepsAdj>=0?"+":"")+t.stepsAdj.toFixed(2)+
     '; training '+pr.trainDays+'×/week, '+pr.trainMinutes+' min, '+pr.intensity+' = +'+t.trainAdj.toFixed(2)+
     '. Total factor = <b>'+t.factor.toFixed(2)+'</b>.</li>';
   html+='<li><b>Step 3 — Maintenance (TDEE).</b> BMR × factor = '+fmt(t.bmr)+' × '+t.factor.toFixed(2)+
@@ -707,7 +725,7 @@ function goalLabel(goal){
     maintain:"Maintain weight",gain:"Gain muscle"}[goal]||"Maintain weight";
 }
 function proposeMacros(kcal,weight){
-  var w=+weight||0;
+  var w=numOr(weight);
   var capped=w>0&&2*w>0.40*kcal/4;
   var protein=w>0?Math.min(r0(2*w),r0(0.40*kcal/4)):r0(0.30*kcal/4);
   var fat=r0(0.25*kcal/9);
@@ -718,27 +736,27 @@ function proposeMacros(kcal,weight){
       "about 30% of calories (no weight entered)",
     fatWhy:"about 25% of calories"};
 }
-function isBlankVal(v){return v===""||v==null;}
+function isBlankVal(v){return v==null||String(v).trim()==="";}
 function resolveManualTargets(vals,pr){
-  var kcal=r0(+vals.kcal||0);
+  var kcal=r0(numOr(vals.kcal));
   var prop=proposeMacros(kcal,pr.weight);
-  var protein=isBlankVal(vals.protein)?prop.protein:r0(+vals.protein);
-  var fat=isBlankVal(vals.fat)?prop.fat:r0(+vals.fat);
+  var protein=isBlankVal(vals.protein)?prop.protein:r0(numOr(vals.protein));
+  var fat=isBlankVal(vals.fat)?prop.fat:r0(numOr(vals.fat));
   var carbs=isBlankVal(vals.carbs)?
-    Math.max(0,r0((kcal-protein*4-fat*9)/4)):r0(+vals.carbs);
+    Math.max(0,r0((kcal-protein*4-fat*9)/4)):r0(numOr(vals.carbs));
   var macroKcal=protein*4+carbs*4+fat*9;
   var expected=expectedRateForGoal(pr.goal);
   /* Implied maintenance, only so the 14-day check can compare the real
      trend with the goal and adjust from this manual baseline. */
   var tdee=r0(kcal-expected*1100);
   var warnings=[];
-  if(kcal>0&&kcal<1500)warnings.push("This target is under 1,500 kcal/day. "+
+  if(kcal>0&&kcal<1500)warnings.push("This target is under 1500 kcal/day. "+
     "That is very low for most adults — please talk to a doctor or dietitian.");
   if(kcal>0&&Math.abs(macroKcal-kcal)>Math.max(100,kcal*0.10))
     warnings.push("Protein + carbs + fat add up to "+fmt(macroKcal)+
       " kcal, not "+fmt(kcal)+" kcal. You can still save: the calorie "+
       "scale uses your "+fmt(kcal)+" kcal, the macro scales use the grams.");
-  var weeks=null,w=+pr.weight||0,tw=+pr.targetWeight||0;
+  var weeks=null,w=numOr(pr.weight),tw=numOr(pr.targetWeight);
   if(w>0&&tw>0&&Math.abs(expected)>0.02){
     var diff=tw-w;
     if((diff<0&&expected<0)||(diff>0&&expected>0))
@@ -756,16 +774,16 @@ function resolveManualTargets(vals,pr){
 }
 function validateManual(vals,pr){
   var errs=[];
-  if(!( +vals.kcal>=800&&+vals.kcal<=8000))
-    errs.push("Enter your daily calories: 800–8,000 kcal.");
+  if(!(parseNum(vals.kcal)>=800&&parseNum(vals.kcal)<=8000))
+    errs.push("Enter your daily calories: 800–8000 kcal.");
   [["Protein",vals.protein,1000],["Carbs",vals.carbs,1000],
    ["Fat",vals.fat,500]].forEach(function(x){
-    if(!isBlankVal(x[1])&&!(+x[1]>=0&&+x[1]<=x[2]))
+    if(!isBlankVal(x[1])&&!(parseNum(x[1])>=0&&parseNum(x[1])<=x[2]))
       errs.push(x[0]+" should be 0–"+x[2]+" g, or leave it blank.");
   });
-  if(!isBlankVal(pr.weight)&&!(+pr.weight>=35&&+pr.weight<=300))
+  if(!isBlankVal(pr.weight)&&!(parseNum(pr.weight)>=35&&parseNum(pr.weight)<=300))
     errs.push("Weight should be 35–300 kg, or leave it blank.");
-  if(!isBlankVal(pr.targetWeight)&&!(+pr.targetWeight>=35&&+pr.targetWeight<=300))
+  if(!isBlankVal(pr.targetWeight)&&!(parseNum(pr.targetWeight)>=35&&parseNum(pr.targetWeight)<=300))
     errs.push("Target weight should be 35–300 kg, or leave it blank.");
   return errs;
 }
@@ -818,8 +836,8 @@ function selHTML(id,label,value,opts){
   return h+'</select></label>';
 }
 function numHTML(id,label,value,ph,step,cls){
-  return '<label class="field"><span>'+label+'</span><input type="number" inputmode="decimal" id="'+id+
-    '" value="'+esc(value==null?"":value)+'" placeholder="'+esc(ph||"")+'" step="'+(step||"any")+'"'+
+  return '<label class="field"><span>'+label+'</span><input type="text" inputmode="decimal" id="'+id+
+    '" value="'+esc(value==null?"":value)+'" placeholder="'+esc(ph||"")+'" autocomplete="off"'+
     (cls?' class="'+cls+'"':"")+'></label>';
 }
 function profileFormHTML(pr,prefix,part){
@@ -866,26 +884,29 @@ function profileFormHTML(pr,prefix,part){
 function readProfileForm(pr,prefix,part){
   function v(id){var el=document.getElementById(prefix+id);return el?el.value:undefined;}
   if(part==="about"||part==="all"){
-    pr.name=v("name");pr.sex=v("sex");pr.age=v("age");pr.height=v("height");
-    pr.weight=v("weight");pr.bodyfat=v("bodyfat");
+    pr.name=v("name");pr.sex=v("sex");pr.age=normNumVal(v("age"));
+    pr.height=normNumVal(v("height"));pr.weight=normNumVal(v("weight"));
+    pr.bodyfat=normNumVal(v("bodyfat"));
   }
   if(part==="activity"||part==="all"){
-    pr.job=v("job");pr.steps=v("steps");pr.trainDays=v("trainDays");
-    pr.trainMinutes=v("trainMinutes");pr.trainType=v("trainType");pr.intensity=v("intensity");
+    pr.job=v("job");pr.steps=normNumVal(v("steps"));
+    pr.trainDays=normNumVal(v("trainDays"));
+    pr.trainMinutes=normNumVal(v("trainMinutes"));
+    pr.trainType=v("trainType");pr.intensity=v("intensity");
   }
   if(part==="goal"||part==="all"){
-    pr.goal=v("goal");pr.targetWeight=v("targetWeight");pr.speed=v("speed");
+    pr.goal=v("goal");pr.targetWeight=normNumVal(v("targetWeight"));pr.speed=v("speed");
   }
   return pr;
 }
 function validateProfile(pr){
   var errs=[];
-  if(!(+pr.age>=5&&+pr.age<=100))errs.push("Enter your age.");
-  if(!(+pr.height>=120&&+pr.height<=230))errs.push("Enter your height in cm (120–230).");
-  if(!(+pr.weight>=35&&+pr.weight<=300))errs.push("Enter your weight in kg (35–300).");
-  if(pr.bodyfat!==""&&pr.bodyfat!=null&&!(+pr.bodyfat>=3&&+pr.bodyfat<=60))errs.push("Body fat % should be 3–60, or leave it empty.");
-  if(pr.targetWeight!==""&&pr.targetWeight!=null&&!(+pr.targetWeight>=35&&+pr.targetWeight<=300))errs.push("Target weight should be 35–300 kg, or leave it empty.");
-  if(!(+pr.trainDays>=0&&+pr.trainDays<=7))errs.push("Training days should be 0–7.");
+  if(!(parseNum(pr.age)>=5&&parseNum(pr.age)<=100))errs.push("Enter your age.");
+  if(!(parseNum(pr.height)>=120&&parseNum(pr.height)<=230))errs.push("Enter your height in cm (120–230).");
+  if(!(parseNum(pr.weight)>=35&&parseNum(pr.weight)<=300))errs.push("Enter your weight in kg (35–300), for example 93,4.");
+  if(!isBlankVal(pr.bodyfat)&&!(parseNum(pr.bodyfat)>=3&&parseNum(pr.bodyfat)<=60))errs.push("Body fat % should be 3–60, or leave it empty.");
+  if(!isBlankVal(pr.targetWeight)&&!(parseNum(pr.targetWeight)>=35&&parseNum(pr.targetWeight)<=300))errs.push("Target weight should be 35–300 kg, or leave it empty.");
+  if(!(parseNum(pr.trainDays)>=0&&parseNum(pr.trainDays)<=7))errs.push("Training days should be 0–7.");
   return errs;
 }
 function saveProfileAndTargets(pr,reason){
@@ -1061,17 +1082,17 @@ function validateCustomFood(v){
   var errors=[];
   if(!v.name||!String(v.name).trim())errors.push("Give the food a name.");
   [["Energy",v.k,950],["Protein",v.p,100],["Carbs",v.c,100],["Fat",v.f,100]].forEach(function(x){
-    if(x[1]===""||x[1]==null||isNaN(+x[1])||+x[1]<0||+x[1]>x[2])
-      errors.push(x[0]+" per 100 g must be a number 0–"+x[2]+".");
+    if(isBlankVal(x[1])||isNaN(parseNum(x[1]))||parseNum(x[1])<0||parseNum(x[1])>x[2])
+      errors.push(x[0]+" per 100 g must be a number 0–"+x[2]+", for example 1,1.");
   });
-  var sum=(+v.p||0)+(+v.c||0)+(+v.f||0);
+  var sum=numOr(v.p)+numOr(v.c)+numOr(v.f);
   if(sum>102)errors.push("Protein + carbs + fat is "+r1(sum)+
     " g — that cannot be more than 100 g in 100 g of food. Check the label.");
-  var macroKcal=4*(+v.p||0)+4*(+v.c||0)+9*(+v.f||0);
+  var macroKcal=4*numOr(v.p)+4*numOr(v.c)+9*numOr(v.f);
   var warning=null;
-  if(+v.k>0&&macroKcal>0&&Math.abs(+v.k-macroKcal)/macroKcal>0.15)
+  if(numOr(v.k)>0&&macroKcal>0&&Math.abs(numOr(v.k)-macroKcal)/macroKcal>0.15)
     warning="Check the label: protein, carbs and fat give about "+r0(macroKcal)+
-      " kcal per 100 g, but you entered "+r0(+v.k)+
+      " kcal per 100 g, but you entered "+r0(numOr(v.k))+
       " kcal. You can still save — the label energy will be used.";
   return{errors:errors,warning:warning};
 }
@@ -1084,7 +1105,7 @@ function saveCustomFood(v,editingId){
     state.customFoods.push(food);}
   food.name=v.name.trim();
   food.brand=cleanBrand(v.brand);
-  food.k=+v.k;food.p=+v.p;food.c=+v.c;food.f=+v.f;
+  food.k=parseNum(v.k);food.p=parseNum(v.p);food.c=parseNum(v.c);food.f=parseNum(v.f);
   ["category","categories","fibre","nutrients","note","thumb","tags",
    "vegetarian","vegan"].forEach(function(k){delete food[k];});
   save();
@@ -1100,7 +1121,7 @@ function customFoodFormHTML(cf){
   var h='<h2>'+(cf.id||ui.editingCustomId?"Edit my food":"Add my food")+'</h2>'+
     '<p class="small muted">Copy the values <b>per 100 g</b> from the package. '+
     'The same food from two brands (Greek yogurt · AH and Greek yogurt · Jumbo) '+
-    'stays two separate foods.</p>';
+    'stays two separate foods. Comma or dot both work: 1,1 = 1.1.</p>';
   h+='<label class="field"><span>Name</span><input type="text" id="cf-name" value="'+
       esc(cf.name)+'" placeholder="e.g. Greek yogurt"></label>'+
     brandFieldHTML("cf-brand",cf.brand)+
@@ -1108,7 +1129,7 @@ function customFoodFormHTML(cf){
     numHTML("cf-k","Energy (kcal) per 100 g",cf.k,"e.g. 97","1")+
     numHTML("cf-p","Protein (g) per 100 g",cf.p,"e.g. 9","0.1")+
     numHTML("cf-c","Carbs (g) per 100 g",cf.c,"e.g. 4","0.1")+
-    numHTML("cf-f","Fat (g) per 100 g",cf.f,"e.g. 5","0.1")+
+    numHTML("cf-f","Fat (g) per 100 g",cf.f,"e.g. 1,1","0.1")+
     '</div>';
   h+='<div id="cf-warning"></div><div id="cf-error"></div>'+
     '<div class="sheet-actions"><button class="btn primary" data-action="save-custom">Save my food</button>'+
@@ -1117,7 +1138,8 @@ function customFoodFormHTML(cf){
 }
 function readCustomForm(){
   function v(id){var el=document.getElementById(id);return el?el.value:"";}
-  return{name:v("cf-name"),brand:v("cf-brand"),k:v("cf-k"),p:v("cf-p"),c:v("cf-c"),f:v("cf-f")};
+  return{name:v("cf-name"),brand:v("cf-brand"),k:normNumVal(v("cf-k")),
+    p:normNumVal(v("cf-p")),c:normNumVal(v("cf-c")),f:normNumVal(v("cf-f"))};
 }
 function updateCustomWarning(){
   var box=document.getElementById("cf-warning");if(!box)return;
@@ -1132,8 +1154,8 @@ function manualFormHTML(pr,vals,prefix){
   var previewVals={kcal:vals.kcal,protein:vals.protein,carbs:vals.carbs,
     fat:vals.fat,goal:pr.goal,targetWeight:pr.targetWeight};
   var h='<label class="field targetkcal"><span>Daily calories (kcal)</span>'+
-    '<input type="number" inputmode="numeric" id="'+prefix+'kcal" value="'+
-    esc(vals.kcal==null?"":vals.kcal)+'" placeholder="2700" step="10"></label>';
+    '<input type="text" inputmode="decimal" id="'+prefix+'kcal" value="'+
+    esc(vals.kcal==null?"":vals.kcal)+'" placeholder="2700" autocomplete="off"></label>';
   h+='<h3>Macros <span class="muted" style="font-weight:600">(optional)</span></h3>'+
     '<p class="muted" style="margin:0 0 14px">Leave any blank and the app proposes it. '+
     'You can change every number before saving.</p>';
@@ -1163,9 +1185,10 @@ function manualFormHTML(pr,vals,prefix){
 function readManualDOM(prefix){
   function v(id){var el=document.getElementById(prefix+id);return el?el.value:"";}
   var aa=document.getElementById(prefix+"autoadjust");
-  return{name:v("name"),kcal:v("kcal"),protein:v("protein"),carbs:v("carbs"),
-    fat:v("fat"),weight:v("weight"),
-    targetWeight:v("targetWeight"),goal:v("goal")||"maintain",
+  return{name:v("name"),kcal:normNumVal(v("kcal")),
+    protein:normNumVal(v("protein")),carbs:normNumVal(v("carbs")),
+    fat:normNumVal(v("fat")),weight:normNumVal(v("weight")),
+    targetWeight:normNumVal(v("targetWeight")),goal:v("goal")||"maintain",
     autoAdjust:aa?aa.checked:true};
 }
 function applyManualDOM(pr,prefix){
@@ -1175,10 +1198,10 @@ function applyManualDOM(pr,prefix){
   return vals;
 }
 function manualPreviewHTML(vals,weight){
-  var kcal=+vals.kcal;
+  var kcal=parseNum(vals.kcal);
   if(!(kcal>=800&&kcal<=8000))
     return '<div class="preview"><p class="small muted" style="margin:0">'+
-      'Enter your daily calories (800–8,000) and the proposed protein, '+
+      'Enter your daily calories (800–8000) and the proposed protein, '+
       'carbs and fat appear here before you save.</p></div>';
   var t=resolveManualTargets(vals,{weight:weight,goal:vals.goal||"maintain",
     targetWeight:vals.targetWeight});
@@ -1222,7 +1245,7 @@ function wizardHTML(){
       '<div class="choicegrid">'+
       '<button class="choicecard" data-action="wiz-choose" data-mode="manual">'+
         '<div class="cic">🎯</div><div class="ct">I know my target</div>'+
-        '<div class="cd">Enter your daily calories yourself, for example 2,700 kcal. '+
+        '<div class="cd">Enter your daily calories yourself, for example 2700 kcal. '+
         'Protein, carbs and fat are optional.</div></button>'+
       '<button class="choicecard" data-action="wiz-choose" data-mode="calc">'+
         '<div class="cic">🧮</div><div class="ct">Calculate for me</div>'+
@@ -1320,7 +1343,7 @@ function entryHTML(e,target){
   return '<button class="entry" data-action="entry-sheet" data-id="'+esc(e.id)+'" '+
     'aria-label="'+esc(entryDisplayName(e))+', '+fmt(m.kcal)+' kcal"><span class="emain">'+
     '<span class="ename">'+esc(e.name)+'</span>'+brandHTML(e.brand)+
-    '<div class="emac">'+(e.grams?fmt(e.grams)+' g':'')+
+    '<div class="emac">'+(e.grams?fmtGrams(e.grams)+' g':'')+
     (e.time?(e.grams?' · ':'')+esc(e.time):'')+'</div></span>'+
     '<span class="ekcal">'+fmt(m.kcal)+' kcal</span><span class="chev">›</span></button>';
 }
@@ -1329,7 +1352,7 @@ function entrySheetHTML(e,day){
   var pct=t&&t.kcal>0?r0(m.kcal/t.kcal*100):0;
   return '<div class="spread"><h2 style="margin:0">'+esc(e.name)+brandHTML(e.brand)+'</h2>'+
     '<button class="btn small" data-action="modal-close" aria-label="Close">× Close</button></div>'+
-    '<p class="muted" style="margin:10px 0 0">'+(e.grams?fmt(e.grams)+' g':'')+
+    '<p class="muted" style="margin:10px 0 0">'+(e.grams?fmtGrams(e.grams)+' g':'')+
     (e.time?' · '+esc(e.time):'')+'</p>'+
     '<p class="sheet-macros">'+fmt(m.kcal)+' kcal · P '+fmt(m.p)+' g · C '+fmt(m.c)+' g · F '+fmt(m.f)+' g</p>'+
     '<p class="sheet-pct">'+pct+'% of '+(day.date===todayISO()?"today's":"the day's")+' calories</p>'+
@@ -1362,7 +1385,7 @@ function dayFoodHTML(day){
       (day.date===todayISO()?"yesterday":"previous day")+"'s food ("+yCount+')</button>';
   h+='<button class="quiet-btn" data-action="goto-progress">'+
     (day.weight?((day.date===todayISO()?"Weight today: ":"Weight: ")+
-      r1(+day.weight)+" kg ›"):"Log weight ›")+'</button>';
+      r1(numOr(day.weight))+" kg ›"):"Log weight ›")+'</button>';
   return h+'</section>';
 }
 function weightLogHTML(day){
@@ -1374,8 +1397,8 @@ function weightLogHTML(day){
     '<button class="iconbtn" data-action="date-next" aria-label="Next day">›</button>'+
     (!isToday?'<button class="btn small" data-action="date-today">Go to today</button>':'')+'</div>'+
     '<label class="field"><span>Weight (kg)</span>'+
-    '<input type="number" inputmode="decimal" step="0.1" min="35" max="300" id="log-weight" '+
-    'value="'+esc(day.weight)+'" placeholder="e.g. 92.4" '+
+    '<input type="text" inputmode="decimal" id="log-weight" '+
+    'value="'+esc(day.weight)+'" placeholder="e.g. 92,4" autocomplete="off" '+
     'style="min-height:72px;font-size:32px;font-weight:900;text-align:center"></label>'+
     '<button class="btn primary big" data-action="save-weight">'+
     (isToday?"Log today's weight":"Save weight for "+prettyDate(day.date))+'</button>'+
@@ -1389,7 +1412,7 @@ function weekSummary(endISO){
     if(!day)continue;
     var e=eatenMacros(day);
     if(e.kcal>0){kcal.push(e.kcal);pro.push(e.p);}
-    if(day.weight!==""&&day.weight!=null&&+day.weight>0)weights.push(+day.weight);
+    if(!isBlankVal(day.weight)&&numOr(day.weight)>0)weights.push(numOr(day.weight));
   }
   function avg(a){return a.length?a.reduce(function(x,y){return x+y;},0)/a.length:null;}
   var streak=0,iso=endISO;
@@ -1409,13 +1432,13 @@ function daySummaryText(day){
     "Target: "+fmt(t.kcal)+" kcal · P "+t.protein+" g · C "+t.carbs+" g · F "+t.fat+" g",""];
   (day.entries||[]).forEach(function(en){
     var em=entryMacros(en);
-    lines.push("• "+entryDisplayName(en)+(en.grams?" "+en.grams+" g":"")+
+    lines.push("• "+entryDisplayName(en)+(en.grams?" "+fmtGrams(en.grams)+" g":"")+
       (en.time?" ("+en.time+")":"")+" — "+fmt(em.kcal)+" kcal · P "+fmt(em.p)+
       " · C "+fmt(em.c)+" · F "+fmt(em.f));
   });
   if(day.entries&&day.entries.length)lines.push("");
   function pct(v,tg){return tg>0?r0(v/tg*100):0;}
-  if(day.weight)lines.push("Weight: "+r1(+day.weight)+" kg");
+  if(day.weight)lines.push("Weight: "+r1(numOr(day.weight))+" kg");
   lines.push("Day total: "+fmt(e.kcal)+" kcal ("+pct(e.kcal,t.kcal)+"%) · P "+fmt(e.p)+
     " g ("+pct(e.p,t.protein)+"%) · C "+fmt(e.c)+" g ("+pct(e.c,t.carbs)+"%) · F "+
     fmt(e.f)+" g ("+pct(e.f,t.fat)+"%)");
@@ -1438,7 +1461,7 @@ function foodRowHTML(food,recents){
   var r=recents?recents[food.id]:null;
   return '<button class="foodrow" data-action="pick-food" data-food="'+esc(food.id)+'">'+
     '<span class="fmain"><span class="fname">'+esc(food.name)+'</span>'+brandHTML(food.brand)+
-    (r?'<div class="fmac">last time '+fmt(r.lastGrams)+' g</div>':'')+'</span>'+
+    (r?'<div class="fmac">last time '+fmtGrams(r.lastGrams)+' g</div>':'')+'</span>'+
     '<span class="fkcal">'+fmt(food.k)+' kcal<span>per 100 g</span></span>'+
     '<span class="chev" style="color:var(--muted);font-size:20px">›</span></button>';
 }
@@ -1482,8 +1505,8 @@ function amountHTML(){
     '<div class="presets">'+presets.map(function(s){
       return '<button data-action="preset" data-grams="'+s[1]+'" class="'+
         (a.grams===s[1]?"on":"")+'">'+esc(s[0])+'</button>';}).join("")+'</div>'+
-    '<div class="gramsrow"><input type="number" inputmode="numeric" id="amount-grams" '+
-    'min="0" step="1" value="'+a.grams+'" aria-label="Grams, tap to type">'+
+    '<div class="gramsrow"><input type="text" inputmode="decimal" id="amount-grams" '+
+    'value="'+fmtGrams(a.grams)+'" autocomplete="off" aria-label="Grams, tap to type, comma or dot">'+
     '<span class="gunit">g</span></div>'+
     '<div class="slider-row">'+
     '<button class="stepbtn" data-action="amount-step" data-delta="-5" aria-label="5 grams less">−</button>'+
@@ -1514,21 +1537,22 @@ function updateAmountUI(){
     if(+slider.value!==sliderVal)slider.value=sliderVal;
     slider.style.setProperty("--fillpct",sliderVal/AMOUNT_MAX);}
   var gi=document.getElementById("amount-grams");
-  if(gi&&document.activeElement!==gi)gi.value=a.grams;
+  if(gi&&document.activeElement!==gi)gi.value=fmtGrams(a.grams);
   var pv=document.getElementById("amount-preview");
   if(pv)pv.innerHTML=amountPreviewHTML();
   document.querySelectorAll(".presets button").forEach(function(b){
     b.classList.toggle("on",+b.dataset.grams===a.grams);});
   var confirm=document.getElementById("amount-confirm");
-  if(confirm)confirm.disabled=!(a.grams>0);
+  if(confirm)confirm.disabled=!(a.grams>0)||!!a.gramsInvalid;
   var hint=document.getElementById("amount-hint");
-  if(hint)hint.hidden=a.grams>0;
+  if(hint){hint.hidden=a.grams>0&&!a.gramsInvalid;
+    hint.textContent=a.gramsInvalid?"Use a number like 150,5":"Choose more than 0 g first.";}
 }
 /* ---------- Progress + auto-adjustment ---------- */
 function weightEntries(){
   return Object.keys(state.days).sort().filter(function(iso){
-    var w=state.days[iso].weight;return w!==""&&w!=null&&+w>0;
-  }).map(function(iso){return{date:iso,kg:+state.days[iso].weight};});
+    var w=state.days[iso].weight;return !isBlankVal(w)&&numOr(w)>0;
+  }).map(function(iso){return{date:iso,kg:numOr(state.days[iso].weight)};});
 }
 function avg7At(entries,iso){
   var vals=entries.filter(function(e){return e.date<=iso&&daysBetween(e.date,iso)<=6;})
@@ -1709,7 +1733,7 @@ function progressHTML(){
       '<div class="stat"><div class="sl">Change</div><div class="sv">'+(last.kg-first.kg>=0?"+":"")+r1(last.kg-first.kg)+' kg</div><div class="small muted">from '+r1(first.kg)+' kg</div></div>'+
       '<div class="stat"><div class="sl">Trend</div><div class="sv">'+(trend==null?"—":(trend>=0?"+":"")+trend.toFixed(2))+'</div><div class="small muted">kg / week</div></div>'+
       '</div>';
-    var targetW=+pr.targetWeight||0;
+    var targetW=numOr(pr.targetWeight);
     if(targetW){
       var basis=avg7||last.kg, diff=basis-targetW;
       h+='<p style="font-size:17px;font-weight:800;margin:18px 0 0">Target '+r1(targetW)+' kg · '+
@@ -1816,7 +1840,7 @@ function profileHTML(){
     cfs.forEach(function(cf){
       h+='<div style="padding:16px 0;border-bottom:1px solid var(--line)">'+
         '<strong>'+esc(cf.name)+'</strong>'+brandHTML(cf.brand)+
-        '<div class="small muted" style="margin:4px 0 12px">per 100 g: '+fmt(+cf.k||0)+' kcal · P '+(+cf.p||0)+' · C '+(+cf.c||0)+' · F '+(+cf.f||0)+'</div>'+
+        '<div class="small muted" style="margin:4px 0 12px">per 100 g: '+fmt(numOr(cf.k))+' kcal · P '+numOr(cf.p)+' · C '+numOr(cf.c)+' · F '+numOr(cf.f)+'</div>'+
         '<span class="row"><button class="btn small" data-action="edit-custom" data-id="'+esc(cf.id)+'">Edit</button>'+
         '<button class="btn small danger" data-action="delete-custom" data-id="'+esc(cf.id)+'">Delete</button></span></div>';
     });
@@ -1832,7 +1856,7 @@ function profileHTML(){
     '<button class="quiet-btn" data-action="reset-1" style="color:#ff8a7d">Reset all data</button></section>';
   h+='<section class="card"><h2>Help</h2>'+
     '<div class="profile-actions"><button class="btn" data-action="goto-help">How Food Log works</button></div></section>';
-  h+='<div class="footer">Version 27 Dec 2026 · Food Log by Ali · Foods + weight<br>@ali.science.fitness</div>';
+  h+='<div class="footer">Version 27 Dec 2026 · Food Log by Ali · Comma numbers<br>@ali.science.fitness</div>';
   return h;
 }
 function helpHTML(){
@@ -1862,7 +1886,7 @@ function helpHTML(){
    '<ol class="steps">'+
    '<li><b>BMR</b> (resting calories) by Mifflin–St Jeor from sex, weight, height and age.</li>'+
    '<li><b>Maintenance (TDEE)</b> = BMR × activity factor, from your job, steps and training — the app shows each part.</li>'+
-   '<li><b>Goal:</b> lose fat −20% (max −750 kcal), recomposition −10% (max −400), maintain ±0, gain muscle +10% (max +400). Slow speed halves the change. Planned loss is capped near 1% of body weight per week, and calories never go under 1,500 (female) / 1,800 (male).</li>'+
+   '<li><b>Goal:</b> lose fat −20% (max −750 kcal), recomposition −10% (max −400), maintain ±0, gain muscle +10% (max +400). Slow speed halves the change. Planned loss is capped near 1% of body weight per week, and calories never go under 1500 (female) / 1800 (male).</li>'+
    '<li><b>Protein:</b> 2.2 g/kg target weight for losing/recomposition (or 2.6 g/kg lean mass if body fat % is known), 1.8 g/kg for gaining, 1.6 g/kg for maintaining.</li>'+
    '<li><b>Fat:</b> 0.8 g/kg. <b>Carbs:</b> all remaining calories.</li>'+
    '<li><b>Correction:</b> maintenance is an estimate. Your logged weight trend is the truth — that is why the 14-day check exists.</li>'+
@@ -1976,12 +2000,13 @@ document.addEventListener("input",function(ev){
     return;
   }
   if(el.id==="amount-slider"&&ui.amount){
-    ui.amount.grams=+el.value;updateAmountUI();return;
+    ui.amount.grams=+el.value;ui.amount.gramsInvalid=false;updateAmountUI();return;
   }
   if(el.id==="amount-grams"&&ui.amount){
-    var g=parseFloat(el.value);
-    ui.amount.grams=isNaN(g)?0:clamp(Math.round(g),0,3000);
-    updateAmountUI();
+    var g=parseNum(el.value);
+    ui.amount.gramsInvalid=String(el.value).trim()!==""&&isNaN(g);
+    ui.amount.grams=isNaN(g)?0:clamp(Math.round(g*10)/10,0,3000);
+    updateAmountUI(); /* field keeps the typed comma; only preview updates */
     return;
   }
 });
@@ -1990,9 +2015,11 @@ document.addEventListener("change",function(ev){
   if(el.id==="import-file"&&el.files&&el.files[0]){
     handleImportFile(el.files[0]);el.value="";return;}
   if(el.id==="amount-grams"&&ui.amount){
-    var g=parseFloat(el.value);
-    ui.amount.grams=isNaN(g)?0:clamp(Math.round(g),0,3000);
-    el.value=ui.amount.grams;updateAmountUI();return;
+    var g=parseNum(el.value);
+    ui.amount.gramsInvalid=String(el.value).trim()!==""&&isNaN(g);
+    ui.amount.grams=isNaN(g)?0:clamp(Math.round(g*10)/10,0,3000);
+    if(!ui.amount.gramsInvalid)el.value=fmtGrams(ui.amount.grams);
+    updateAmountUI();return;
   }
   if(el.id&&el.id.indexOf("pm-")===0){updateManualLive("pm-");return;}
   if(el.id&&el.id.indexOf("m-")===0){updateManualLive("m-");return;}
@@ -2017,8 +2044,8 @@ function saveWeightFromInput(){
     if(day.weight){day.weight="";save();render();toast("Weight removed for "+prettyDate(day.date));}
     return;
   }
-  var kg=parseFloat(raw.replace(",","."));
-  if(isNaN(kg)||kg<35||kg>300){toast("Enter a weight between 35 and 300 kg");render();return;}
+  var kg=parseNum(raw);
+  if(isNaN(kg)||kg<35||kg>300){toast("Enter a weight between 35 and 300 kg, for example 93,4");render();return;}
   day.weight=String(Math.round(kg*10)/10);
   save();render();
   toast("Weight saved: "+r1(kg)+" kg · "+prettyDate(day.date));
@@ -2139,11 +2166,12 @@ document.addEventListener("click",function(ev){
       else closeModal();
       break;}
     case "preset":{
-      if(ui.amount){ui.amount.grams=clamp(+el.dataset.grams,0,AMOUNT_MAX);updateAmountUI();}break;}
+      if(ui.amount){ui.amount.grams=clamp(+el.dataset.grams,0,AMOUNT_MAX);
+        ui.amount.gramsInvalid=false;updateAmountUI();}break;}
     case "amount-step":{
       if(ui.amount){
-        ui.amount.grams=clamp(ui.amount.grams+(+el.dataset.delta),0,3000);
-        updateAmountUI();
+        ui.amount.grams=clamp(Math.round((ui.amount.grams+(+el.dataset.delta))*10)/10,0,3000);
+        ui.amount.gramsInvalid=false;updateAmountUI();
       }break;}
     case "amount-confirm":{
       if(!ui.amount)break;
@@ -2154,12 +2182,12 @@ document.addEventListener("click",function(ev){
         var entry=day.entries.filter(function(e){return e.id===amt.entryId;})[0];
         if(entry){
           entry.grams=amt.grams;
-          toast(entryDisplayName(entry)+" updated to "+amt.grams+" g");
+          toast(entryDisplayName(entry)+" updated to "+fmtGrams(amt.grams)+" g");
         }
       }else{
         day.entries.push(makeEntry(amt.food,amt.grams,ui.date===todayISO()));
         var m=macrosOfPer100(amt.food,amt.grams);
-        toast("Added "+foodDisplayName(amt.food)+" "+amt.grams+" g · "+fmt(m.kcal)+" kcal");
+        toast("Added "+foodDisplayName(amt.food)+" "+fmtGrams(amt.grams)+" g · "+fmt(m.kcal)+" kcal");
       }
       save();closeModal();render();break;}
     case "edit-entry":{
@@ -2202,11 +2230,16 @@ document.addEventListener("click",function(ev){
         qe2.name=document.getElementById("q-name").value.trim()||qe2.name;
         var qbrand2=cleanBrand((document.getElementById("q-brand")||{}).value);
         if(qbrand2)qe2.brand=qbrand2;else delete qe2.brand;
-        qe2.grams=+document.getElementById("q-grams").value||0;
-        qe2.totals={kcal:+document.getElementById("q-kcal").value||0,
-          p:+document.getElementById("q-p").value||0,
-          c:+document.getElementById("q-c").value||0,
-          f:+document.getElementById("q-f").value||0};
+        var qg=document.getElementById("q-grams").value;
+        var qv={grams:isBlankVal(qg)?0:parseNum(qg),
+          kcal:parseNum(document.getElementById("q-kcal").value),
+          p:parseNum(document.getElementById("q-p").value),
+          c:parseNum(document.getElementById("q-c").value),
+          f:parseNum(document.getElementById("q-f").value)};
+        if([qv.grams,qv.kcal,qv.p,qv.c,qv.f].some(function(n){return isNaN(n)||n<0;})){
+          toast("Use numbers like 1,1 or 1.1 — check the values");break;}
+        qe2.grams=qv.grams;
+        qe2.totals={kcal:qv.kcal,p:qv.p,c:qv.c,f:qv.f};
         save();toast("Updated "+entryDisplayName(qe2));
       }
       closeModal();render();break;}
