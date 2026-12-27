@@ -382,6 +382,19 @@ input.code-input{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospac
 .equation .btn{width:100%;margin-top:14px}
 .target-reset{width:100%;margin:2px 0 6px}
 .lock-summary{color:var(--muted);font-size:14.5px;font-weight:700;margin:12px 0 0}
+.real-need{background:#17171c;border:1px solid #26262e;border-radius:20px;
+  padding:18px 22px;margin-bottom:18px}
+.real-need h2{font-size:18px;margin:0 0 6px}
+.real-need .rn-line{font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;margin:2px 0}
+.real-need .rn-diff{font-size:18px;font-weight:900;font-variant-numeric:tabular-nums;margin:6px 0 0}
+.real-need .rn-diff.good{color:var(--green)}
+.real-need details{margin-top:8px}
+.real-need details summary{min-height:44px;font-size:15px}
+.real-need .steps{margin-bottom:4px}
+.rn-missing{display:block;width:100%;text-align:left;background:#17171c;
+  border:1px solid #26262e;border-radius:20px;padding:16px 22px;margin-bottom:18px;
+  color:var(--muted);font-weight:700;font-size:15.5px;line-height:1.5}
+.rn-missing b{color:var(--orange2)}
 </style>
 </head>
 <body>
@@ -408,10 +421,10 @@ var LS_SYNC_META = "foodLogByAli.syncMeta.v1";
 var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
 var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
-var VERSION = "27 Dec 2026 · Food Log by Ali · Auto macros";
+var VERSION = "27 Dec 2026 · Food Log by Ali · Real need";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612272015;
+var BUILD_ID = 202612272030;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -648,6 +661,86 @@ function effectiveTarget(day){
   t.fat=base.fat+act.fat;
   return t;
 }
+/* ---------- real need (no goal) ----------
+   Rest maintenance = BMR (Mifflin–St Jeor) × 1.2 for normal daily
+   living, with NO goal deficit or surplus. Real need for a day =
+   rest maintenance + that day's logged activity extra kcal (the same
+   activity kcal added to the goal target). Eaten − real need is the
+   true deficit (negative) or surplus (positive). This never changes
+   the goal target or the 14-day auto-adjust, which stay goal based. */
+function realNeedWeight(day){
+  /* latest weigh-in on or before this day, else the profile weight */
+  var upto=weightEntries().filter(function(e){
+    return !day||e.date<=day.date;});
+  if(upto.length){
+    var last=upto[upto.length-1];
+    return{kg:last.kg,source:"latest weigh-in, "+prettyDate(last.date).toLowerCase()};
+  }
+  if(state.profile&&validTargetWeight(state.profile.weight)>0)
+    return{kg:parseNum(state.profile.weight),source:"profile weight"};
+  return null;
+}
+function realNeed(day){
+  var pr=state.profile;
+  if(!pr||pr.sexSet!==true)return null;
+  var age=parseNum(pr.age),height=parseNum(pr.height);
+  if(!(age>=5&&age<=100)||!(height>=120&&height<=230))return null;
+  var w=realNeedWeight(day);
+  if(!w)return null;
+  var bmr=r0(pr.sex==="male"?10*w.kg+6.25*height-5*age+5
+                            :10*w.kg+6.25*height-5*age-161);
+  var rest=r0(bmr*1.2);
+  var act=activityTotals(day).kcal;
+  var eaten=r0(eatenMacros(day).kcal);
+  var need=rest+act;
+  return{sex:pr.sex,age:age,height:height,weightKg:w.kg,weightSource:w.source,
+    bmr:bmr,rest:rest,activity:act,need:need,eaten:eaten,diff:eaten-need};
+}
+function realNeedDiffText(rn){
+  var goal=state.profile?state.profile.goal:"";
+  var signed=(rn.diff>0?"+":rn.diff<0?"−":"")+fmt(Math.abs(rn.diff))+" kcal";
+  if(Math.abs(rn.diff)<=50)
+    return{cls:"",text:"About maintenance ("+signed+")"};
+  if(rn.diff<0)
+    return{cls:(goal==="lose"||goal==="recomposition")?"good":"",
+      text:"Deficit "+signed};
+  return{cls:"",text:"Surplus "+signed};
+}
+function realNeedHTML(day){
+  var rn=realNeed(day);
+  if(!rn){
+    return '<button class="rn-missing" data-action="goto-real-need">'+
+      '<b>Real need (no goal)</b><br>Add age, height and weight in Profile '+
+      'to see your real need ›</button>';
+  }
+  var d=realNeedDiffText(rn);
+  var isToday=day&&day.date===todayISO();
+  return '<section class="real-need" aria-label="Real need, no goal">'+
+    '<h2>Real need '+(isToday?"today":"that day")+' (no goal)</h2>'+
+    '<p class="rn-line">Rest '+fmt(rn.rest)+' + activity '+fmt(rn.activity)+
+      ' = '+fmt(rn.need)+' kcal</p>'+
+    '<p class="rn-line muted">Eaten '+fmt(rn.eaten)+' kcal</p>'+
+    '<p class="rn-diff '+d.cls+'">'+d.text+'</p>'+
+    '<details><summary>How is this calculated?</summary>'+
+    '<ol class="steps">'+
+    '<li><b>Step 1 — BMR (resting calories).</b> Mifflin–St Jeor: '+
+      (rn.sex==="male"?"10×weight + 6.25×height − 5×age + 5"
+                      :"10×weight + 6.25×height − 5×age − 161")+
+      ' = 10×'+fmtTargetNum(rn.weightKg)+' + 6.25×'+fmtTargetNum(rn.height)+
+      ' − 5×'+fmtTargetNum(rn.age)+(rn.sex==="male"?" + 5":" − 161")+
+      ' = <b>'+fmt(rn.bmr)+' kcal</b> '+
+      '<span class="muted">(weight: '+fmtTargetNum(rn.weightKg)+' kg, '+
+      esc(rn.weightSource)+')</span></li>'+
+    '<li><b>Step 2 — Rest maintenance, no goal.</b> '+fmt(rn.bmr)+
+      ' × 1.2 for normal daily living = <b>'+fmt(rn.rest)+' kcal</b>. '+
+      'No deficit or surplus for your goal is added here.</li>'+
+    '<li><b>Step 3 — Add activity.</b> '+fmt(rn.rest)+' + '+
+      fmt(rn.activity)+' activity = <b>'+fmt(rn.need)+' kcal</b> real need.</li>'+
+    '<li><b>Step 4 — Compare with eaten.</b> '+fmt(rn.eaten)+' − '+
+      fmt(rn.need)+' = <b>'+d.text+'</b>. '+
+      'Your goal target above is separate — that one includes your goal.</li>'+
+    '</ol></details></section>';
+}
 /* Weight for the activity formula: this day's weight, else the latest
    daily weight, else the profile weight, else null (ask once). */
 function weightForActivity(day){
@@ -840,6 +933,7 @@ function sanitizeProfile(pr){
   function numOrEmpty(v,max){return (v===""||v==null||isNaN(+v))?"":String(clamp(+v,0,max));}
   function pick(v,list,def){return list.indexOf(v)>=0?v:def;}
   var man=(pr.manual&&typeof pr.manual==="object")?pr.manual:{};
+  var ageV=numOrEmpty(pr.age,120),heightV=numOrEmpty(pr.height,250);
   return{name:String(pr.name||"").slice(0,80),
     targetMode:pr.targetMode==="manual"?"manual":"calculated",
     autoAdjust:pr.autoAdjust!==false,
@@ -847,7 +941,11 @@ function sanitizeProfile(pr){
       carbs:numOrEmpty(man.carbs,2000),fat:numOrEmpty(man.fat,2000),
       locks:sanitizeLocks(man.locks)},
     sex:pick(pr.sex,["female","male"],"female"),
-    age:numOrEmpty(pr.age,120),height:numOrEmpty(pr.height,250),
+    /* sex counts as known only if the user actually chose it (calculation
+       or the real-need form); older calculated profiles prove it with
+       age + height. A manual target alone never implies a sex. */
+    sexSet:pr.sexSet===true||(!!ageV&&!!heightV),
+    age:ageV,height:heightV,
     weight:numOrEmpty(pr.weight,500),bodyfat:numOrEmpty(pr.bodyfat,80),
     job:pick(pr.job,["desk","feet","physical"],"desk"),
     steps:numOrEmpty(pr.steps,200000),
@@ -918,7 +1016,7 @@ function applyTargetsToFuture(){
 function defaultProfile(){return{name:"",targetMode:"calculated",autoAdjust:true,
   manual:{kcal:"",protein:"",carbs:"",fat:"",
     locks:{kcal:true,protein:false,carbs:false,fat:false}},
-  sex:"male",age:"",height:"",weight:"",bodyfat:"",
+  sex:"male",sexSet:false,age:"",height:"",weight:"",bodyfat:"",
   job:"desk",steps:7000,trainDays:3,trainType:"strength",trainMinutes:60,intensity:"moderate",
   goal:"recomposition",targetWeight:"",speed:"moderate"};}
 
@@ -1386,7 +1484,7 @@ function profileFormHTML(pr,prefix,part){
 function readProfileForm(pr,prefix,part){
   function v(id){var el=document.getElementById(prefix+id);return el?el.value:undefined;}
   if(part==="about"||part==="all"){
-    pr.name=v("name");pr.sex=v("sex");pr.age=normNumVal(v("age"));
+    pr.name=v("name");pr.sex=v("sex");pr.sexSet=true;pr.age=normNumVal(v("age"));
     pr.height=normNumVal(v("height"));pr.weight=normNumVal(v("weight"));
   }
   if(part==="goal"||part==="all"){
@@ -1404,6 +1502,7 @@ function validateProfile(pr){
 function saveProfileAndTargets(pr,reason){
   var t=calculate(pr);
   var isNew=!state.profile;
+  pr.sexSet=true;
   pr.targetMode="calculated";
   if(pr.autoAdjust==null)pr.autoAdjust=true;
   pr.manual={kcal:t.kcal,protein:t.protein,carbs:t.carbs,fat:t.fat,
@@ -1422,6 +1521,7 @@ function saveManualTarget(pr,vals,reason){
   var isNew=!state.profile;
   pr.targetMode="manual";
   if(pr.autoAdjust==null)pr.autoAdjust=true;
+  if(parseNum(pr.age)>=5&&parseNum(pr.height)>=120)pr.sexSet=true;
   if(vals.goal)pr.goal=vals.goal;
   if(vals.weight!=null&&vals.weight!=="")pr.weight=vals.weight;
   if(vals.name!=null)pr.name=vals.name;
@@ -2942,12 +3042,14 @@ function scalesHTML(day){
   var cls=pctClass("kcal",pct);
   var rem=t.kcal-e.kcal;
   var hasAct=t.activityKcal>0;
-  return '<section class="hero" aria-label="Calories today">'+
-    '<div class="hlabel">Calories</div>'+
+  return '<section class="hero" aria-label="Calories today, goal target">'+
+    '<div class="hlabel">Calories · goal target</div>'+
     '<div class="hpct '+cls+'">'+r0(pct)+'%</div>'+
     '<div class="hval">'+fmt(e.kcal)+' of '+fmt(t.kcal)+' kcal</div>'+
-    (hasAct?'<div class="hbase">Base '+fmt(t.baseKcal)+' + activity '+
-      fmt(t.activityKcal)+' = '+fmt(t.kcal)+' kcal</div>':'')+
+    (hasAct?'<div class="hbase">Goal target: base '+fmt(t.baseKcal)+
+      ' + activity '+fmt(t.activityKcal)+' = '+fmt(t.kcal)+' kcal</div>'
+      :'<div class="hbase">Goal target: rest-day base '+fmt(t.baseKcal)+
+      ' kcal</div>')+
     '<div class="hleft">'+(rem>=0?fmt(rem)+' kcal left':fmt(-rem)+' kcal over')+'</div>'+
     '<div class="bar"><i class="'+cls+'" style="width:'+clamp(pct,0,100)+'%"></i></div></section>'+
     '<section class="macros" aria-label="Protein, carbs and fat">'+
@@ -2957,16 +3059,16 @@ function scalesHTML(day){
       hasAct?"+"+t.carbsAdd+" g from activity · base "+fmt(day.target.carbs)+" g":"")+
     scaleHTML("f","Fat",e.f,t.fat,"g",
       hasAct?"+"+t.fatAdd+" g from activity · base "+fmt(day.target.fat)+" g":"")+
-    '</section>';
+    '</section>'+realNeedHTML(day);
 }
 function updateScalesUI(day){
   var hero=document.querySelector(".hero");
-  if(hero&&hero.nextElementSibling){
-    var tmp=document.createElement("div");tmp.innerHTML=scalesHTML(day);
-    hero.replaceWith(tmp.children[0]);
-    var macros=document.querySelector(".macros");
-    if(macros)macros.replaceWith(tmp.children[0]);
-  }
+  if(!hero)return;
+  var tmp=document.createElement("div");tmp.innerHTML=scalesHTML(day);
+  var fresh=Array.prototype.slice.call(tmp.children);
+  var old=[hero,document.querySelector(".macros"),
+    document.querySelector(".real-need,.rn-missing")].filter(Boolean);
+  old.forEach(function(el,i){if(fresh[i])el.replaceWith(fresh[i]);});
 }
 function entryHTML(e,target){
   var m=entryMacros(e);
@@ -3318,6 +3420,9 @@ function daySummaryText(day){
   });
   if(day.activities&&day.activities.length)lines.push("");
   function pct(v,tg){return tg>0?r0(v/tg*100):0;}
+  var rn=realNeed(day);
+  if(rn)lines.push("Real need (no goal): rest "+fmt(rn.rest)+" + activity "+
+    fmt(rn.activity)+" = "+fmt(rn.need)+" kcal · "+realNeedDiffText(rn).text);
   if(day.weight)lines.push("Weight: "+r1(numOr(day.weight))+" kg");
   lines.push("Day total: "+fmt(e.kcal)+" kcal ("+pct(e.kcal,t.kcal)+"%) · P "+fmt(e.p)+
     " g ("+pct(e.p,t.protein)+"%) · C "+fmt(e.c)+" g ("+pct(e.c,t.carbs)+"%) · F "+
@@ -3958,6 +4063,49 @@ function markBackupExported(){
   var box=document.getElementById("backup-reminder");
   if(box)box.innerHTML=backupReminderHTML();
 }
+/* Real-need body data: sex/age/height/weight only. Saving it never
+   changes the goal target — it only feeds the "Real need (no goal)"
+   card on Today. Stored in profile, so cloud/file backup include it. */
+function realNeedSectionHTML(){
+  var pr=state.profile;
+  var rn=realNeed(getDay(todayISO(),false)||{date:todayISO(),entries:[],activities:[]});
+  var h='<section class="card" id="real-need-section"><h2>Real need (no goal)</h2>';
+  if(rn){
+    h+='<p class="muted" style="margin-top:0">Your rest maintenance is '+
+      '<b>'+fmt(rn.rest)+' kcal</b> (BMR '+fmt(rn.bmr)+' × 1.2, no goal '+
+      'deficit or surplus). On Today, your logged activity is added to '+
+      'this, so you can see your true deficit or surplus next to your '+
+      'goal target.</p>';
+  }else{
+    h+='<p class="muted" style="margin-top:0">Add your sex, age, height '+
+      'and weight and Today will also show your <b>real need</b>: rest '+
+      'maintenance (BMR × 1.2, no goal) + your logged activity, and your '+
+      'true deficit or surplus. This does not change your goal target.</p>';
+  }
+  if(ui.profileMode==="realneed"){
+    var sexVal=pr.sexSet===true?pr.sex:"";
+    h+='<label class="field"><span>Sex</span><select id="rn-sex">'+
+      '<option value=""'+(sexVal===""?" selected":"")+'>Choose…</option>'+
+      '<option value="female"'+(sexVal==="female"?" selected":"")+'>Female</option>'+
+      '<option value="male"'+(sexVal==="male"?" selected":"")+'>Male</option>'+
+      '</select></label>'+
+      '<div class="grid2">'+
+      numHTML("rn-age","Age (years)",pr.age,"e.g. 35","1")+
+      numHTML("rn-height","Height (cm)",pr.height,"e.g. 175","1")+
+      numHTML("rn-weight","Weight (kg)",
+        isBlankVal(pr.weight)?"":pr.weight,"e.g. 80","0.1")+
+      '</div><div id="rn-error"></div>'+
+      '<button class="btn primary big" data-action="real-need-save">'+
+      'Save — show my real need</button>'+
+      '<button class="quiet-btn" data-action="profile-cancel">Cancel</button>';
+  }else{
+    h+='<div class="profile-actions"><button class="btn" '+
+      'data-action="edit-real-need">'+
+      (rn?"Edit sex, age, height, weight":"Add age, height and weight")+
+      '</button></div>';
+  }
+  return h+'</section>';
+}
 function profileHTML(){
   if(!state.profile)return wizardHTML();
   var pr=state.profile,t=state.targets;
@@ -4010,6 +4158,7 @@ function profileHTML(){
     ' Auto-adjust check every 14 days</label></div>'+
     '<p class="small muted">May propose ±150 kcal from your weight trend. '+
     'Nothing changes without your tap.</p></section>';
+  h+=realNeedSectionHTML();
   h+=myFoodsSectionHTML();
   h+='<section class="card"><h2>Shared by Ali</h2>'+
     '<p class="muted">Shared foods appear for everyone in Add food. '+
@@ -4045,6 +4194,7 @@ function helpHTML(){
    '<li><b>Add your foods yourself.</b> My foods starts empty — every food there is one you added. Tap “＋ Add my food”, give it a name, an optional <b>brand</b> (Greek yogurt · AH is a different food from Greek yogurt · Jumbo) and an optional <b>note</b> (for example “1 egg = 50 g”), and copy only four values per 100 g from the package: <b>energy (kcal), protein, carbs and fat (total)</b>. It is saved in My foods for good — edit or delete it any time in Profile.</li>'+
    '<li><b>Shared foods.</b> Your foods are private to you. Shared foods are published by Ali. Foods you register are private — nobody else sees them. Only Ali publishes foods into “Shared by Ali”, and everyone using the app can add those to their day.</li>'+
    '<li><b>Add activity any time of day.</b> Tap “＋ Add activity” on Today: <b>Walking</b> (low, moderate or high speed + minutes, or enter steps — 10,000 steps ≈ 7.5 km ≈ 94 min at moderate speed), <b>Cross trainer</b> (minutes) or <b>Strength training</b> (light, moderate or heavy + minutes). Morning walk and evening training both count, and the target recalculates immediately. Extra kcal = (MET − 1) × your weight × hours — MET − 1 because resting burn is already in your base. The extra splits 75% to carbs and 25% to fat; <b>protein does not change with activity</b>. Tap an activity to edit or delete it; past days work the same with the date arrows.</li>'+
+   '<li><b>Goal target vs real need.</b> The big card is your <b>goal target</b> (rest-day base with your goal adjustment, plus activity). Under the macros, <b>Real need (no goal)</b> shows rest maintenance (BMR × 1.2, no deficit or surplus) + the same activity — eaten minus real need is your true deficit or surplus. Example: rest 2,269 + activity 705 = real need 2,974 kcal; eaten 2,625 → deficit −349 kcal, even if your goal target that day was lower. Within ±50 kcal it says “About maintenance”. Tap “How is this calculated?” for every step. Manual-target users: add sex, age, height and weight in Profile — it only feeds real need, your goal target does not change.</li>'+
    '<li><b>Log your weight</b> once a day in Progress. Your latest weight is used in the activity calculation.</li>'+
    '<li><b>Cloud backup.</b> In Profile, turn on cloud backup and save your backup code somewhere safe — it is the only key. Your my foods, food log, activities, weight and target then back up automatically after every change. Delete the Home Screen icon, reinstall, tap “I have a backup code”, enter the code, and everything returns. No account or email; the server stores only a hash of your code, never the code itself. The Shared by Ali list is already safe on the server.</li>'+
    '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating — also from your own manual target. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself, and you can turn auto-adjust off in Profile.</li>'+
@@ -4354,6 +4504,45 @@ document.addEventListener("click",function(ev){
     case "date-today":ui.date=todayISO();render();break;
     case "goto-date":ui.date=el.dataset.date;ui.tab="today";window.scrollTo(0,0);render();break;
     case "goto-profile":ui.tab="profile";window.scrollTo(0,0);render();break;
+    case "goto-real-need":
+    case "edit-real-need":{
+      ui.tab="profile";ui.profileMode="realneed";
+      clearTargetDraft("pm-");clearTargetDraft("pc-");
+      render();
+      var rnSec=document.getElementById("real-need-section");
+      if(rnSec)rnSec.scrollIntoView({block:"start"});
+      break;}
+    case "real-need-save":{
+      if(!state.profile)break;
+      function rnv(id){var el2=document.getElementById(id);
+        return el2?el2.value:"";}
+      var rnSex=rnv("rn-sex"),rnAge=parseNum(rnv("rn-age")),
+        rnHeight=parseNum(rnv("rn-height")),rnWeight=parseNum(rnv("rn-weight"));
+      var rnErrs=[];
+      if(rnSex!=="female"&&rnSex!=="male")rnErrs.push("Choose your sex.");
+      if(!(rnAge>=5&&rnAge<=100))rnErrs.push("Enter your age.");
+      if(!(rnHeight>=120&&rnHeight<=230))
+        rnErrs.push("Enter your height in cm (120–230).");
+      if(!(rnWeight>=35&&rnWeight<=300))
+        rnErrs.push("Enter your weight in kg (35–300), for example 93,4.");
+      if(rnErrs.length){
+        var rnBox=document.getElementById("rn-error");
+        if(rnBox)rnBox.innerHTML='<div class="notice bad">'+
+          rnErrs.map(esc).join("<br>")+'</div>';
+        toast(rnErrs[0]);break;
+      }
+      /* body data only — goal target, locks and history stay untouched */
+      state.profile.sex=rnSex;state.profile.sexSet=true;
+      state.profile.age=normNumVal(rnv("rn-age"));
+      state.profile.height=normNumVal(rnv("rn-height"));
+      state.profile.weight=normNumVal(rnv("rn-weight"));
+      save();
+      ui.profileMode=null;render();
+      var rnNow=realNeed(getDay(todayISO(),false)||
+        {date:todayISO(),entries:[],activities:[]});
+      toast(rnNow?"Real need on — rest maintenance "+fmt(rnNow.rest)+
+        " kcal. Goal target unchanged.":"Saved");
+      break;}
     case "toggle-my-foods":ui.myFoodsOpen=!myFoodsIsOpen();render();break;
     case "clear-my-foods-search":{ui.myFoodsQuery="";render();
       var mfSearch=document.getElementById("my-foods-search");
