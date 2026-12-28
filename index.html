@@ -434,6 +434,24 @@ input.code-input{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospac
   color:var(--muted);font-weight:700;font-size:15.5px;line-height:1.5}
 .water-missing b{color:#8fd4ff}
 @media(max-width:480px){.water-card{padding:18px 16px}.water-big{font-size:21px}}
+
+/* ---- Top margin: clear the status bar / Dynamic Island ----
+   viewport-fit=cover + black-translucent lets the page draw under the
+   status bar in the installed app, so every screen (all views live in
+   .wrap) and every sheet/modal gets the safe-area top inset plus extra
+   breathing room. In a normal browser the inset is 0 and only the extra
+   space applies. Bottom tab safe-area is unchanged. */
+.wrap{padding-top:calc(env(safe-area-inset-top,0px) + 28px)}
+.addbar{top:calc(env(safe-area-inset-top,0px) + 8px)}
+.modalback{padding-top:calc(env(safe-area-inset-top,0px) + 20px)}
+.modal{padding-top:28px;
+  max-height:calc(100vh - env(safe-area-inset-top,0px) - 20px);
+  max-height:calc(100dvh - env(safe-area-inset-top,0px) - 20px)}
+@media(min-width:640px){
+  .modalback{padding-top:calc(env(safe-area-inset-top,0px) + 24px);padding-bottom:24px}
+  .modal{max-height:calc(100vh - env(safe-area-inset-top,0px) - 48px);
+    max-height:calc(100dvh - env(safe-area-inset-top,0px) - 48px)}
+}
 </style>
 </head>
 <body>
@@ -460,10 +478,10 @@ var LS_SYNC_META = "foodLogByAli.syncMeta.v1";
 var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
 var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
-var VERSION = "28 Dec 2026 · Food Log by Ali · Save and publish";
+var VERSION = "28 Dec 2026 · Food Log by Ali · Top margin";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612281533;
+var BUILD_ID = 202612282130;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
