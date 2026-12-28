@@ -482,6 +482,8 @@ input.code-input{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospac
 .line-chip input{width:21px;height:21px;flex:none;margin:0;accent-color:var(--c)}
 .line-chip .dot{width:12px;height:12px;border-radius:50%;background:var(--c);flex:none}
 .line-chip:not(.on) .dot{opacity:.35}
+.lines-view{margin:10px 0 0}
+.lines-view button{flex:1;font-size:15px;padding:12px 8px;white-space:nowrap}
 .lines-ranges{margin:10px 0 4px}
 .lines-ranges button{flex:1}
 .lines-chart{width:100%;max-width:540px;height:auto;display:block;margin:4px auto 0}
@@ -549,10 +551,10 @@ var LS_SYNC_META = "foodLogByAli.syncMeta.v1";
 var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
 var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
-var VERSION = "28 Dec 2026 · Food Log by Ali · Two graphs";
+var VERSION = "28 Dec 2026 · Food Log by Ali · Honest scales";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612282500;
+var BUILD_ID = 202612282600;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -4495,16 +4497,20 @@ function graphDays(range){
   return days;
 }
 /* ---------- Relationship with weight (Progress graph 2) ----------
-   Weight, deficit, calories eaten, protein, fat and carbs as lines on
-   ONE graph, so every value can be compared with the weight trend;
-   the user checks which series show (choices remembered in
-   state.linesGraph, so they survive reload and cloud backup).
-   Units differ (kg vs kcal vs g), so each line is scaled to its own
-   min–max in the visible range — the graph compares shapes/trends,
-   and tapping a day shows the real numbers. Gaps stay gaps: no food
-   logged = no calorie/macro/deficit point, no weigh-in = no weight
-   point; lines connect across gaps, dots mark only real points.
-   Deficit = real need − eaten, negative on a surplus day. */
+   Kg, kcal and grams do not share a scale, so there are two honest
+   views (toggle remembered in state.linesGraph with the checked
+   series and range, so they survive reload and cloud backup):
+   SEPARATE (default): stacked mini-graphs sharing one date axis, one
+   row per checked series, each row with its own labelled min–max
+   axis in real units; a vertical guide aligns the same day in every
+   row. INDEXED: one graph where every series is % of its own average
+   in the range (average = 100), drawn as a 7-day rolling average;
+   the axis always spans at least 90–110, so a ~1% weight move stays
+   ~1% on screen. Tapping a day shows the real numbers in both views
+   (plus % of average in Indexed). Gaps stay gaps: no food logged =
+   no calorie/macro/deficit point, no weigh-in = no weight point.
+   Deficit = real need − eaten, negative on a surplus day; its row
+   always includes the zero line. */
 var LINE_SERIES=[
   {key:"weight",label:"Weight",unit:"kg",color:"#ff7a00",minPad:0.4,
    get:function(d){return d.kg;}},
@@ -4520,10 +4526,12 @@ var LINE_SERIES=[
    get:function(d){return d.carbs;}}];
 function sanitizeLinesGraph(v){
   var keys=["weight","deficit","calories","protein","fat","carbs"];
-  var out={range:30,series:{weight:true,deficit:true,calories:false,
+  var out={range:30,view:"separate",
+    series:{weight:true,deficit:true,calories:false,
     protein:false,fat:false,carbs:false}};
   if(v&&typeof v==="object"){
     if(v.range===7||v.range===30||v.range==="all")out.range=v.range;
+    if(v.view==="separate"||v.view==="indexed")out.view=v.view;
     if(v.series&&typeof v.series==="object")
       keys.forEach(function(k){
         if(typeof v.series[k]==="boolean")out.series[k]=v.series[k];});
@@ -4547,27 +4555,51 @@ function lineValueText(series,v){
   if(series.key==="calories")return fmtEU(v)+" kcal";
   return fmtEU(v)+" g";
 }
+function lineAxisText(series,v){
+  if(series.key==="weight")return fmtKg(v);
+  if(v<0)return "−"+fmtEU(-v);
+  return fmtEU(v);
+}
 function linesGraphHTML(){
   var lg=linesGraphState();
-  var range=lg.range;
+  var range=lg.range,view=lg.view;
   var days=graphDays(range);
   var checked=LINE_SERIES.filter(function(sr){return lg.series[sr.key];});
-  /* per-series values + own min–max scale in the visible range */
+  /* per-series values, real min/max/average in the visible range */
   var data={};
   checked.forEach(function(sr){
     var vals=days.map(function(d){return sr.get(d);});
     var real=vals.filter(function(v){return v!=null;});
-    var lo=null,hi=null,latest=null,latestDate=null;
-    if(real.length){
-      lo=Math.min.apply(null,real);hi=Math.max.apply(null,real);
-      var pad=Math.max((hi-lo)*0.15,sr.minPad);
-      lo-=pad;hi+=pad;
-      for(var i=days.length-1;i>=0;i--)
-        if(vals[i]!=null){latest=vals[i];latestDate=days[i].date;break;}
+    var latest=null,latestDate=null;
+    for(var i=days.length-1;i>=0;i--)
+      if(vals[i]!=null){latest=vals[i];latestDate=days[i].date;break;}
+    var avg=real.length?real.reduce(function(a,b){return a+b;},0)/real.length:null;
+    /* 7-day rolling average (trailing 7 calendar days, real points only) */
+    var roll=vals.map(function(v,i){
+      var sum=0,cnt=0;
+      for(var j=Math.max(0,i-6);j<=i;j++)
+        if(vals[j]!=null){sum+=vals[j];cnt++;}
+      return cnt?sum/cnt:null;
+    });
+    /* Indexed = % of the series average. Only meaningful when the
+       average is positive and not tiny next to the daily swing:
+       a near-zero average deficit would turn a normal day into
+       500% and flatten every other line, so that series is left
+       out of Indexed (with a note) instead of distorting it. */
+    var canIndex=avg!=null&&avg>0,indexNote=null;
+    var rollIdx=roll.map(function(v){
+      return canIndex&&v!=null?v/avg*100:null;});
+    if(canIndex&&rollIdx.some(function(v){
+        return v!=null&&(v>300||v<-100);})){
+      canIndex=false;
+      indexNote="average is small next to the daily swing, so % of "+
+        "average would explode — see Separate graphs";
+      rollIdx=roll.map(function(){return null;});
     }
-    data[sr.key]={vals:vals,lo:lo,hi:hi,latest:latest,latestDate:latestDate,
+    data[sr.key]={vals:vals,latest:latest,latestDate:latestDate,
       min:real.length?Math.min.apply(null,real):null,
-      max:real.length?Math.max.apply(null,real):null};
+      max:real.length?Math.max.apply(null,real):null,
+      avg:avg,canIndex:canIndex,indexNote:indexNote,rollIdx:rollIdx};
   });
   var anyData=checked.some(function(sr){return data[sr.key].latest!=null;});
   var selected=null;
@@ -4580,17 +4612,51 @@ function linesGraphHTML(){
     }
     if(!selected)selected=days[days.length-1];
   }
+  var selIdx=days.indexOf(selected);
+  var n=days.length;
+  function dateLabels(svg,W,padL,padR,band,H){
+    var labelIdx={};
+    if(n<=7){for(var li=0;li<n;li++)labelIdx[li]=true;}
+    else{for(var lj=0;lj<=5;lj++)labelIdx[Math.round(lj*(n-1)/5)]=true;}
+    days.forEach(function(d,i){
+      if(!labelIdx[i])return;
+      var anchor=i===0?"start":i===n-1?"end":"middle";
+      var lx=i===0?padL:i===n-1?W-padR:padL+band*(i+0.5);
+      svg+='<text x="'+lx.toFixed(1)+'" y="'+(H-12)+'" fill="#a8a29a" '+
+        'font-size="11" text-anchor="'+anchor+'">'+
+        parseISO(d.date).toLocaleDateString("en-GB",
+          {day:"numeric",month:"short"})+'</text>';
+    });
+    return svg;
+  }
+  function hitRects(svg,padL,band,top,height){
+    days.forEach(function(d,i){
+      svg+='<rect class="lines-hit" data-action="lines-day" data-date="'+d.date+
+        '" x="'+(padL+band*i).toFixed(1)+'" y="'+top+'" width="'+
+        Math.max(band,4).toFixed(1)+'" height="'+height+
+        '" fill="transparent"><title>'+esc(fullDate(d.date))+'</title></rect>';
+    });
+    return svg;
+  }
+
   var h='<section class="card"><h2>Relationship with weight</h2>'+
-    '<p class="muted" style="margin-top:0">Check the values you want to '+
-    'compare with your weight — all checked lines share the same graph.</p>'+
-    '<div class="lines-chips" role="group" aria-label="Lines to show">'+
+    '<p class="muted" style="margin-top:0">Weight (kg), calories (kcal) '+
+    'and grams are not the same scale, so they are never drawn on one '+
+    'axis. Check the values you want to compare with your weight.</p>'+
+    '<div class="lines-chips" role="group" aria-label="Values to show">'+
     LINE_SERIES.map(function(sr){
       var on=!!lg.series[sr.key];
       return '<label class="line-chip'+(on?" on":"")+'" style="--c:'+sr.color+'">'+
         '<input type="checkbox" class="lines-toggle" data-series="'+sr.key+'"'+
-        (on?" checked":"")+' aria-label="Show '+sr.label+' line">'+
+        (on?" checked":"")+' aria-label="Show '+sr.label+'">'+
         '<span class="dot" aria-hidden="true"></span>'+sr.label+' '+sr.unit+
         '</label>';
+    }).join("")+'</div>'+
+    '<div class="chips lines-view" role="group" aria-label="Graph view">'+
+    [["separate","Separate graphs"],["indexed","Indexed %"]].map(function(r){
+      return '<button data-action="lines-view" data-view="'+r[0]+'" class="'+
+        (view===r[0]?"on":"")+'" aria-pressed="'+(view===r[0])+'">'+r[1]+
+        '</button>';
     }).join("")+'</div>'+
     '<div class="chips lines-ranges" role="group" aria-label="Graph range">'+
     [[7,"7 days"],[30,"30 days"],["all","All"]].map(function(r){
@@ -4598,112 +4664,177 @@ function linesGraphHTML(){
         (range===r[0]?"on":"")+'" aria-pressed="'+(range===r[0])+'">'+r[1]+
         '</button>';
     }).join("")+'</div>';
-  /* --- chart geometry --- */
-  var W=400,H=280,padL=16,padR=16,padT=16,padB=36;
-  var plotW=W-padL-padR,plotH=H-padT-padB,n=days.length;
-  var band=plotW/Math.max(1,n);
-  function X(i){return padL+band*(i+0.5);}
-  function Y(sr,v){var dd=data[sr.key];
-    return padT+(dd.hi-v)/(dd.hi-dd.lo)*plotH;}
-  var svg='<svg class="lines-chart" viewBox="0 0 '+W+' '+H+'" role="img" '+
-    'aria-label="Relationship with weight: '+
-    esc(checked.map(function(sr){return sr.label;}).join(", "))+'">';
-  [0,0.25,0.5,0.75,1].forEach(function(f){
-    var y=padT+plotH*f;
-    svg+='<line x1="'+padL+'" y1="'+y.toFixed(1)+'" x2="'+(W-padR)+
-      '" y2="'+y.toFixed(1)+'" stroke="#2b2b33" stroke-width="1"/>';
-  });
-  /* deficit zero line, only when 0 is inside its own scale */
-  var defSr=checked.filter(function(sr){return sr.key==="deficit";})[0];
-  if(defSr&&data.deficit.lo!=null&&data.deficit.lo<0&&data.deficit.hi>0){
-    var zy=Y(defSr,0);
-    svg+='<line x1="'+padL+'" y1="'+zy.toFixed(1)+'" x2="'+(W-padR)+
-      '" y2="'+zy.toFixed(1)+'" stroke="#3ecf6e" stroke-width="1.2" '+
-      'stroke-dasharray="5 5" opacity="0.55"/>'+
-      '<text x="'+(W-padR-2)+'" y="'+(zy-5).toFixed(1)+'" fill="#3ecf6e" '+
-      'font-size="10" font-weight="700" text-anchor="end" '+
-      'style="paint-order:stroke" stroke="#17171c" stroke-width="3">'+
-      '0 deficit</text>';
-  }
-  /* selected-day vertical guide */
-  var selIdx=days.indexOf(selected);
-  if(selIdx>=0)
-    svg+='<line x1="'+X(selIdx).toFixed(1)+'" y1="'+padT+'" x2="'+
-      X(selIdx).toFixed(1)+'" y2="'+(padT+plotH)+
-      '" stroke="#f6f2ec" stroke-width="1.4" opacity="0.45"/>';
-  /* lines connect across gaps; dots only on real points */
-  checked.forEach(function(sr){
-    var dd=data[sr.key];
-    if(dd.lo==null)return;
-    var pts=[];
-    days.forEach(function(d,i){
-      if(dd.vals[i]!=null)
-        pts.push(X(i).toFixed(1)+","+Y(sr,dd.vals[i]).toFixed(1));});
-    if(pts.length>1)
-      svg+='<polyline points="'+pts.join(" ")+'" fill="none" stroke="'+
-        sr.color+'" stroke-width="2.6" stroke-linejoin="round" '+
-        'stroke-linecap="round"/>';
-    days.forEach(function(d,i){
-      if(dd.vals[i]==null)return;
-      var isSel=i===selIdx;
-      svg+='<circle cx="'+X(i).toFixed(1)+'" cy="'+Y(sr,dd.vals[i]).toFixed(1)+
-        '" r="'+(isSel?5:3.2)+'" fill="'+sr.color+
-        '" stroke="#0c0c0e" stroke-width="1.3"><title>'+
-        esc(fullDate(d.date)+" · "+sr.label+" "+
-          lineValueText(sr,dd.vals[i]))+'</title></circle>';
+
+  if(view==="separate"){
+    /* --- stacked mini-graphs, one row per series, shared date axis --- */
+    var W=400,padL=62,padR=12,padT=4,padB=30,rowH=76,rowGap=10;
+    var H=padT+checked.length*rowH+(checked.length-1)*rowGap+padB;
+    var plotW=W-padL-padR,band=plotW/Math.max(1,n);
+    function XS(i){return padL+band*(i+0.5);}
+    var svg='<svg class="lines-chart" viewBox="0 0 '+W+' '+H+'" role="img" '+
+      'aria-label="Separate graphs sharing one date axis: '+
+      esc(checked.map(function(sr){return sr.label;}).join(", "))+'">';
+    checked.forEach(function(sr,ri){
+      var dd=data[sr.key];
+      var top=padT+ri*(rowH+rowGap);
+      var plotTop=top+20,plotBot=top+rowH-6;
+      /* row title + latest value */
+      svg+='<text x="'+padL+'" y="'+(top+13)+'" fill="'+sr.color+
+        '" font-size="12.5" font-weight="800">'+sr.label+' '+sr.unit+'</text>'+
+        '<text x="'+(W-padR)+'" y="'+(top+13)+'" fill="#a8a29a" '+
+        'font-size="11.5" font-weight="700" text-anchor="end">'+
+        (dd.latest!=null?"latest "+esc(lineValueText(sr,dd.latest))
+          :"no data in this range")+'</text>';
+      /* row background + top/bottom gridlines */
+      svg+='<rect x="'+padL+'" y="'+plotTop+'" width="'+plotW+
+        '" height="'+(plotBot-plotTop)+'" fill="#101014" rx="6"/>';
+      if(dd.min==null)return;
+      /* own domain: real min–max; deficit always includes zero */
+      var lo=dd.min,hi=dd.max;
+      if(sr.key==="deficit"){lo=Math.min(0,lo);hi=Math.max(0,hi);}
+      if(hi-lo<sr.minPad/10){lo-=sr.minPad/2;hi+=sr.minPad/2;}
+      function YS(v){return plotTop+4+(hi-v)/(hi-lo)*(plotBot-plotTop-8);}
+      [hi,lo].forEach(function(v){
+        var y=YS(v);
+        svg+='<line x1="'+padL+'" y1="'+y.toFixed(1)+'" x2="'+(W-padR)+
+          '" y2="'+y.toFixed(1)+'" stroke="#2b2b33" stroke-width="1"/>'+
+          '<text x="'+(padL-6)+'" y="'+(y+4).toFixed(1)+'" fill="'+sr.color+
+          '" font-size="11" font-weight="700" text-anchor="end">'+
+          lineAxisText(sr,v)+'</text>';
+      });
+      if(sr.key==="deficit"&&lo<0&&hi>0){
+        var zy=YS(0);
+        svg+='<line x1="'+padL+'" y1="'+zy.toFixed(1)+'" x2="'+(W-padR)+
+          '" y2="'+zy.toFixed(1)+'" stroke="#3ecf6e" stroke-width="1.2" '+
+          'stroke-dasharray="5 5" opacity="0.6"/>'+
+          '<text x="'+(padL-6)+'" y="'+(zy+4).toFixed(1)+'" fill="#3ecf6e" '+
+          'font-size="11" font-weight="700" text-anchor="end">0</text>';
+      }
+      var pts=[];
+      days.forEach(function(d,i){
+        if(dd.vals[i]!=null)
+          pts.push(XS(i).toFixed(1)+","+YS(dd.vals[i]).toFixed(1));});
+      if(pts.length>1)
+        svg+='<polyline points="'+pts.join(" ")+'" fill="none" stroke="'+
+          sr.color+'" stroke-width="2.4" stroke-linejoin="round" '+
+          'stroke-linecap="round"/>';
+      days.forEach(function(d,i){
+        if(dd.vals[i]==null)return;
+        svg+='<circle cx="'+XS(i).toFixed(1)+'" cy="'+YS(dd.vals[i]).toFixed(1)+
+          '" r="'+(i===selIdx?4.6:2.8)+'" fill="'+sr.color+
+          '" stroke="#0c0c0e" stroke-width="1.2"><title>'+
+          esc(fullDate(d.date)+" · "+sr.label+" "+
+            lineValueText(sr,dd.vals[i]))+'</title></circle>';
+      });
     });
-  });
-  /* date labels */
-  var labelIdx={};
-  if(n<=7){for(var li=0;li<n;li++)labelIdx[li]=true;}
-  else{for(var lj=0;lj<=5;lj++)labelIdx[Math.round(lj*(n-1)/5)]=true;}
-  days.forEach(function(d,i){
-    if(!labelIdx[i])return;
-    var anchor=i===0?"start":i===n-1?"end":"middle";
-    var lx=i===0?padL:i===n-1?W-padR:X(i);
-    svg+='<text x="'+lx.toFixed(1)+'" y="'+(H-14)+'" fill="#a8a29a" '+
-      'font-size="11" text-anchor="'+anchor+'">'+
-      parseISO(d.date).toLocaleDateString("en-GB",
-        {day:"numeric",month:"short"})+'</text>';
-  });
-  /* tap / hover targets, one per day */
-  days.forEach(function(d,i){
-    svg+='<rect class="lines-hit" data-action="lines-day" data-date="'+d.date+
-      '" x="'+(padL+band*i).toFixed(1)+'" y="'+padT+'" width="'+
-      Math.max(band,4).toFixed(1)+'" height="'+plotH+
-      '" fill="transparent"><title>'+esc(fullDate(d.date))+'</title></rect>';
-  });
-  svg+='</svg>';
-  h+=svg;
+    /* vertical guide: same day aligned across every row */
+    if(selIdx>=0)
+      svg+='<line x1="'+XS(selIdx).toFixed(1)+'" y1="'+padT+'" x2="'+
+        XS(selIdx).toFixed(1)+'" y2="'+(H-padB+4)+
+        '" stroke="#f6f2ec" stroke-width="1.4" opacity="0.45"/>';
+    svg=dateLabels(svg,W,padL,padR,band,H);
+    svg=hitRects(svg,padL,band,padT,H-padB-padT+4);
+    svg+='</svg>';
+    h+=svg;
+  }else{
+    /* --- indexed: % of each series average, 7-day rolling lines --- */
+    h+='<p class="graph-note" style="margin-top:6px"><b>100 = your '+
+      'average in this period.</b> Each line is a 7-day average shown '+
+      'as % of that average, so weight moving 1% stays 1% — small '+
+      'next to calories and macros. That is the honest picture.</p>';
+    var W2=400,H2=300,padL2=46,padR2=16,padT2=18,padB2=36;
+    var plotW2=W2-padL2-padR2,plotH2=H2-padT2-padB2,band2=plotW2/Math.max(1,n);
+    function XI(i){return padL2+band2*(i+0.5);}
+    /* axis always spans at least 90–110; expands only if data needs it */
+    var loI=90,hiI=110;
+    checked.forEach(function(sr){
+      data[sr.key].rollIdx.forEach(function(v){
+        if(v!=null){loI=Math.min(loI,v);hiI=Math.max(hiI,v);} });
+    });
+    var steps=[1,2,5,10,20,25,50,100,200,500,1000],stepI=1000;
+    for(var sti=0;sti<steps.length;sti++)
+      if((hiI-loI)/steps[sti]<=5){stepI=steps[sti];break;}
+    /* align ticks to 100 so the average line is always labelled */
+    loI=100-Math.ceil((100-loI)/stepI)*stepI;
+    hiI=100+Math.ceil((hiI-100)/stepI)*stepI;
+    if(hiI-loI<stepI*2)hiI=loI+stepI*2;
+    function YI(v){return padT2+(hiI-v)/(hiI-loI)*plotH2;}
+    var svg2='<svg class="lines-chart" viewBox="0 0 '+W2+' '+H2+'" role="img" '+
+      'aria-label="Indexed graph, percent of average: '+
+      esc(checked.map(function(sr){return sr.label;}).join(", "))+'">';
+    for(var tv=loI;tv<=hiI+0.001;tv+=stepI){
+      var ty=YI(tv),is100=Math.abs(tv-100)<0.001;
+      svg2+='<line x1="'+padL2+'" y1="'+ty.toFixed(1)+'" x2="'+(W2-padR2)+
+        '" y2="'+ty.toFixed(1)+'" stroke="'+(is100?"#f6f2ec":"#2b2b33")+
+        '" stroke-width="'+(is100?1.4:1)+'"'+
+        (is100?' stroke-dasharray="6 5" opacity="0.65"':'')+'/>'+
+        '<text x="'+(padL2-6)+'" y="'+(ty+4).toFixed(1)+'" fill="'+
+        (is100?"#f6f2ec":"#a8a29a")+'" font-size="11" font-weight="'+
+        (is100?"800":"600")+'" text-anchor="end">'+fmtEU(tv)+'%</text>';
+    }
+    if(selIdx>=0)
+      svg2+='<line x1="'+XI(selIdx).toFixed(1)+'" y1="'+padT2+'" x2="'+
+        XI(selIdx).toFixed(1)+'" y2="'+(padT2+plotH2)+
+        '" stroke="#f6f2ec" stroke-width="1.4" opacity="0.45"/>';
+    checked.forEach(function(sr){
+      var dd=data[sr.key];
+      if(!dd.canIndex)return;
+      var pts=[];
+      days.forEach(function(d,i){
+        if(dd.rollIdx[i]!=null)
+          pts.push(XI(i).toFixed(1)+","+YI(dd.rollIdx[i]).toFixed(1));});
+      if(pts.length>1)
+        svg2+='<polyline points="'+pts.join(" ")+'" fill="none" stroke="'+
+          sr.color+'" stroke-width="2.6" stroke-linejoin="round" '+
+          'stroke-linecap="round"/>';
+      if(selIdx>=0&&dd.rollIdx[selIdx]!=null)
+        svg2+='<circle cx="'+XI(selIdx).toFixed(1)+'" cy="'+
+          YI(dd.rollIdx[selIdx]).toFixed(1)+'" r="5" fill="'+sr.color+
+          '" stroke="#0c0c0e" stroke-width="1.3"><title>'+
+          esc(sr.label+" 7-day average "+fmtKg(dd.rollIdx[selIdx])+
+            "% of average")+'</title></circle>';
+    });
+    svg2=dateLabels(svg2,W2,padL2,padR2,band2,H2);
+    svg2=hitRects(svg2,padL2,band2,padT2,plotH2);
+    svg2+='</svg>';
+    h+=svg2;
+    /* legend: what 100 means for each checked series */
+    h+='<div class="lines-legend">'+checked.map(function(sr){
+      var dd=data[sr.key];
+      return '<div class="lg-row"><span class="ln" style="background:'+
+        sr.color+'"></span><span>'+sr.label+'</span>'+
+        (dd.avg==null
+          ?'<span class="lg-range">no data in this range</span>'
+          :dd.canIndex
+            ?'<span class="lg-range">average '+
+              lineValueText(sr,dd.avg)+' = 100%</span>'
+            :'<span class="lg-range">average '+
+              lineValueText(sr,dd.avg)+' — '+
+              (dd.indexNote||"average is not positive, so % of "+
+                "average is not meaningful — see Separate graphs")+
+              '</span>')+
+        '</div>';
+    }).join("")+'</div>';
+  }
   if(!anyData)
-    h+='<p class="graph-summary">No data for the checked lines in this range '+
-      'yet — log food or weight and the lines appear here.</p>';
-  /* legend: color + unit + latest value (+ range) per checked series */
-  h+='<div class="lines-legend">'+checked.map(function(sr){
-    var dd=data[sr.key];
-    return '<div class="lg-row"><span class="ln" style="background:'+
-      sr.color+'"></span><span>'+sr.label+' '+sr.unit+'</span>'+
-      (dd.latest!=null
-        ?'<span class="lg-latest">latest '+lineValueText(sr,dd.latest)+
-          '</span><span class="lg-range">'+prettyDate(dd.latestDate)+
-          ' · range '+lineValueText(sr,dd.min)+' – '+
-          lineValueText(sr,dd.max)+'</span>'
-        :'<span class="lg-range">no data in this range</span>')+
-      '</div>';
-  }).join("")+'</div>';
-  /* selected day: real numbers for the checked series */
+    h+='<p class="graph-summary">No data for the checked values in this '+
+      'range yet — log food or weight and the graphs appear here.</p>';
+  /* selected day: real numbers (plus % of average in Indexed) */
   if(selected){
     h+='<div class="lines-detail" aria-live="polite">'+
       '<div class="ld-date">'+esc(fullDate(selected.date))+'</div>'+
       '<table class="lines-table"><tbody>'+
       checked.map(function(sr){
-        var v=sr.get(selected);
+        var v=sr.get(selected),dd=data[sr.key];
+        var pct=(view==="indexed"&&v!=null&&dd.canIndex)
+          ?' <span class="lg-range">· '+fmtKg(v/dd.avg*100)+
+            '% of average</span>':"";
         return '<tr><td><span class="dot" style="background:'+sr.color+
           '"></span>'+sr.label+'</td><td class="val'+(v==null?" gap":"")+'">'+
-          (v==null?"— not logged":lineValueText(sr,v))+'</td></tr>';
+          (v==null?"— not logged":lineValueText(sr,v)+pct)+'</td></tr>';
       }).join("")+'</tbody></table></div>';
   }
-  /* quiet deficit summary for this range (was under the old bar graph) */
+  /* quiet deficit summary for this range */
   var defDays=days.filter(function(d){return d.deficit!=null;});
   if(defDays.length){
     var defTotal=defDays.reduce(function(a,d){return a+d.deficit;},0);
@@ -4717,13 +4848,19 @@ function linesGraphHTML(){
   }else if(days.some(function(d){return d.hasFood&&d.deficit==null;})){
     h+='<button class="rn-missing" data-action="goto-real-need" '+
       'style="margin-top:14px"><b>Deficit needs your real need</b><br>'+
-      'Add age, height and weight in Profile, then the deficit line '+
-      'appears ›</button>';
+      'Add age, height and weight in Profile, then the deficit appears ›</button>';
   }
-  h+='<p class="graph-note">Each line uses its own scale — tap a day for '+
-    'real numbers. Days without food have no calorie, protein, fat, carb '+
-    'or deficit point; days without a weigh-in have no weight point. '+
-    'Lines connect across those gaps.</p>';
+  h+=(view==="separate"
+    ?'<p class="graph-note">Each graph has its own scale in real units '+
+      '— read the numbers on the left of each row, and compare the '+
+      'shapes down the same day with the vertical line. Tap a day for '+
+      'its real numbers. Days without food have no calorie, protein, '+
+      'fat, carb or deficit point; days without a weigh-in have no '+
+      'weight point. Lines connect across those gaps.</p>'
+    :'<p class="graph-note">Lines are 7-day averages; the % in the '+
+      'table is that single day vs its average. Tap a day for real '+
+      'numbers. Days without food have no calorie, protein, fat, carb '+
+      'or deficit point; days without a weigh-in have no weight point.</p>');
   return h+'</section>';
 }
 
@@ -5160,7 +5297,7 @@ function helpHTML(){
    '<li><b>Add activity any time of day.</b> Tap “＋ Add activity” on Today: <b>Walking</b> (low, moderate or high speed + minutes, or enter steps — 10,000 steps ≈ 7.5 km ≈ 94 min at moderate speed), <b>Cross trainer</b> (minutes) or <b>Strength training</b> (light, moderate or heavy + minutes). Morning walk and evening training both count, and the target recalculates immediately. Extra kcal = (MET − 1) × your weight × hours — MET − 1 because resting burn is already in your base. The extra splits 75% to carbs and 25% to fat; <b>protein does not change with activity</b>. Tap an activity to edit or delete it; past days work the same with the date arrows.</li>'+
    '<li><b>Goal target vs real need.</b> The big card is your <b>goal target</b> (rest-day base with your goal adjustment, plus activity). Under the macros, <b>Real need (no goal)</b> shows rest maintenance (BMR × 1.2, no deficit or surplus) + the same activity — eaten minus real need is your true deficit or surplus. Example: rest 2,269 + activity 705 = real need 2,974 kcal; eaten 2,625 → deficit −349 kcal, even if your goal target that day was lower. Within ±50 kcal it says “About maintenance”. Tap “How is this calculated?” for every step. Manual-target users: add sex, age, height and weight in Profile — it only feeds real need, your goal target does not change.</li>'+
    '<li><b>Drink water step by step.</b> The <b>Water to drink</b> card on Today shows how much you drank, your required drinking ml and % — for example 1,250 / 3,597 ml · 35%, with a quiet breakdown: “Total need 4,497 − food water ~900 = drink 3,597 ml”. Total water need = 40 ml × your weight in kg (92 kg → 3,680 ml) + activity extra (walking 250 ml/h, cross trainer 600 ml/h, strength light 300 / moderate 500 / heavy 700 ml/h, prorated by minutes; heavy strength 70 min adds about 817 ml) + goal extra (gain muscle +250 ml/day; lose, recomposition and maintain +0 — hydration does not need a deficit). Estimated water from your logged foods is subtracted: per food, (grams − protein − carbs − fat) × 0,95 — Greek yogurt 200 g (P18 C8 F10) gives about 156 ml, an apple about 139 ml, protein powder almost none. Required to drink is never below 1,000 ml and updates live as you log food or activity. Tap <b>+200 ml</b> (glass), <b>+250 ml</b> or <b>+500 ml</b> (bottle), or enter a custom amount (1–2,000 ml) each time you drink. Entries show the time; edit, delete or undo the last one any time, also on past days with the date arrows. Progress History shows each day\'s water ml and %. Food water is estimated from food weight minus protein/carbs/fat. Drink to thirst; pale-yellow urine is a good sign.</li>'+
-   '<li><b>Log your weight</b> once a day in the <b>Weight today</b> card on Today, right under your calories — for example 91,6 kg, decimal comma works. Tap Edit to change it; the date arrows let you add or fix a past day. It shows your change vs yesterday and your 7-day average, and feeds the two graphs in Progress: <b>Weight trend</b> shows only your weight (7 / 30 / All days, tap a day for its weight), and <b>Relationship with weight</b> lets you check deficit, calories, protein, fat and carbs against your weight on the same graph; each line uses its own scale, so tap a day for the real numbers. Your latest weight is also used for activity, required water and real need.</li>'+
+   '<li><b>Log your weight</b> once a day in the <b>Weight today</b> card on Today, right under your calories — for example 91,6 kg, decimal comma works. Tap Edit to change it; the date arrows let you add or fix a past day. It shows your change vs yesterday and your 7-day average, and feeds the two graphs in Progress: <b>Weight trend</b> shows only your weight (7 / 30 / All days, tap a day for its weight), and <b>Relationship with weight</b> lets you check deficit, calories, protein, fat and carbs against your weight. Kg, kcal and grams are not the same scale, so <b>Separate graphs</b> (the default) stacks one small graph per value on the same dates, each with its own real-unit scale, while <b>Indexed %</b> shows every value as % of its average in the period (100 = average, 7-day average lines). Tap a day for the real numbers. Your latest weight is also used for activity, required water and real need.</li>'+
    '<li><b>Cloud backup.</b> In Profile, turn on cloud backup and save your backup code somewhere safe — it is the only key. Your my foods, food log, water, activities, weight and target then back up automatically after every change. Delete the Home Screen icon, reinstall, tap “I have a backup code”, enter the code, and everything returns. No account or email; the server stores only a hash of your code, never the code itself. The Shared by Ali list is already safe on the server.</li>'+
    '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating — also from your own manual target. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself, and you can turn auto-adjust off in Profile.</li>'+
    '</ol>'+
@@ -5554,6 +5691,10 @@ document.addEventListener("click",function(ev){
       lgRange.range=el.dataset.range==="all"?"all":+el.dataset.range;
       ui.linesSelected=null;save();render();break;}
     case "lines-day":ui.linesSelected=el.dataset.date;render();break;
+    case "lines-view":{
+      var lgView=linesGraphState();
+      lgView.view=el.dataset.view==="indexed"?"indexed":"separate";
+      save();render();break;}
     case "clear-my-foods-search":{ui.myFoodsQuery="";render();
       var mfSearch=document.getElementById("my-foods-search");
       if(mfSearch)mfSearch.focus();break;}
