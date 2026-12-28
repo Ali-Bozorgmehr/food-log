@@ -460,10 +460,10 @@ var LS_SYNC_META = "foodLogByAli.syncMeta.v1";
 var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
 var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
-var VERSION = "27 Dec 2026 · Food Log by Ali · Water";
+var VERSION = "28 Dec 2026 · Food Log by Ali · Save and publish";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612272140;
+var BUILD_ID = 202612281533;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -539,7 +539,7 @@ var state=loadState();
 var ui={tab:"today",date:todayISO(),wizStep:1,wiz:null,wizMode:null,profileMode:null,
   profileDraftVals:null,targetDrafts:{},modal:null,toastTimer:null,
   picker:null,amount:null,editingCustomId:null,customReturn:false,publishing:null,
-  restoringShared:null,activity:null,cloudBusy:null,
+  restoringShared:null,activity:null,cloudBusy:null,pendingPublishSave:null,
   myFoodsOpen:null,myFoodsQuery:""};
 
 function loadState(){
@@ -2017,13 +2017,33 @@ function deleteCustomFood(foodId){
   state.customFoods=(state.customFoods||[]).filter(function(x){return x.id!==foodId;});
   save();
 }
+function customFoodById(id){
+  return (state.customFoods||[]).filter(function(x){return x.id===id;})[0]||null;
+}
+function isPublishedCustom(cf){
+  return !!(cf&&(sharedMatchFor(cf)||
+    (cf.sharedId&&String(cf.sharedId).indexOf("pending-")!==0)));
+}
+function publishSaveLabel(published){
+  var label=published?"Save and update shared":"Save and publish";
+  return adminCode()?label:label+" (Ali only)";
+}
 function customFoodFormHTML(cf){
   cf=cf||{name:"",brand:"",note:"",k:"",p:"",c:"",f:""};
-  var h='<h2>'+(cf.id||ui.editingCustomId?"Edit my food":"Add my food")+'</h2>'+
+  var editingId=cf.id||ui.editingCustomId;
+  var published=isPublishedCustom(editingId?customFoodById(editingId):cf);
+  var h='<h2>'+(editingId?"Edit my food":"Add my food")+'</h2>'+
     '<p class="small muted">Copy the values <b>per 100 g</b> from the package. '+
     'The same food from two brands (Greek yogurt · AH and Greek yogurt · Jumbo) '+
     'stays two separate foods. Comma or dot both work: 1,1 = 1.1. '+
-    'Your foods are private to you.</p>';
+    (published?
+      '<b>Save</b> keeps your edit in <b>My foods</b> only — you can send it '+
+      'later with Update shared. <b>Save and update shared</b> also updates '+
+      'it in Shared by Ali for everyone.':
+      '<b>Save</b> keeps it private in <b>My foods</b> — you can publish '+
+      'later. <b>Save and publish</b> also adds it to Shared by Ali for everyone.')+
+    (adminCode()?"":' Publishing is Ali only; you will be asked for the admin code.')+
+    '</p>';
   h+='<label class="field"><span>Name</span><input type="text" id="cf-name" value="'+
       esc(cf.name)+'" placeholder="e.g. Greek yogurt"></label>'+
     brandFieldHTML("cf-brand",cf.brand)+
@@ -2038,7 +2058,8 @@ function customFoodFormHTML(cf){
     numHTML("cf-f","Fat (g) per 100 g",cf.f,"e.g. 1,1","0.1")+
     '</div>';
   h+='<div id="cf-warning"></div><div id="cf-error"></div>'+
-    '<div class="sheet-actions"><button class="btn primary" data-action="save-custom">Save my food</button>'+
+    '<div class="sheet-actions"><button class="btn primary" data-action="save-custom">Save</button>'+
+    '<button class="btn" data-action="save-custom-publish">'+publishSaveLabel(published)+'</button>'+
     '<button class="btn" data-action="modal-close">Cancel</button></div>';
   return h;
 }
@@ -2053,10 +2074,87 @@ function updateCustomWarning(){
   var check=validateCustomFood(readCustomForm());
   box.innerHTML=check.warning?'<div class="notice">⚠️ '+esc(check.warning)+'</div>':"";
 }
+/* Two save options on the add/edit food form:
+   "Save" saves to My foods only (publish later from the list, as before,
+   and makes no publish call). "Save and publish" (or "Save and update
+   shared" for an already published food) saves and publishes in one tap.
+   Without an admin code on this phone, the publish option asks for the
+   code first — before anything is saved — and cancelling returns to the
+   form with everything typed still there, or "Save only" saves privately.
+   If publishing then fails, the food stays saved in My foods. */
+function draftCustomFood(vals,editingId){
+  return{id:editingId||"",name:vals.name,brand:vals.brand,note:vals.note,
+    k:vals.k,p:vals.p,c:vals.c,f:vals.f};
+}
+function restorePendingCustomForm(){
+  var pending=ui.pendingPublishSave;
+  if(!pending)return false;
+  ui.pendingPublishSave=null;
+  ui.editingCustomId=pending.editingId;
+  ui.customReturn=pending.returnToAdd;
+  showModal(customFoodFormHTML(draftCustomFood(pending.vals,pending.editingId)));
+  updateCustomWarning();
+  return true;
+}
+function showCustomSaveErrors(errors,vals,editingId,returnToAdd){
+  var ebox=document.getElementById("cf-error");
+  if(!ebox){
+    ui.editingCustomId=editingId;ui.customReturn=returnToAdd;
+    showModal(customFoodFormHTML(draftCustomFood(vals,editingId)));
+    ebox=document.getElementById("cf-error");
+  }
+  if(ebox)ebox.innerHTML='<div class="notice bad">'+errors.map(esc).join("<br>")+'</div>';
+  updateCustomWarning();
+}
+function attemptCustomSave(publishAfter){
+  var vals=readCustomForm();
+  if(publishAfter&&!adminCode()){
+    /* validate first, save nothing yet: the code comes before saving */
+    var check=validateCustomFood(vals);
+    if(check.errors.length){
+      showCustomSaveErrors(check.errors,vals,ui.editingCustomId,ui.customReturn);
+      return;
+    }
+    ui.pendingPublishSave={vals:vals,editingId:ui.editingCustomId,
+      returnToAdd:ui.customReturn};
+    showModal(adminCodeModalHTML(true));
+    var codeInput=document.getElementById("admin-code-input");
+    if(codeInput)codeInput.focus();
+    return;
+  }
+  doCustomSave(vals,ui.editingCustomId,ui.customReturn,publishAfter);
+}
+function doCustomSave(vals,editingId,returnToAdd,publishAfter){
+  var res=saveCustomFood(vals,editingId);
+  if(res.errors){
+    ui.pendingPublishSave=null;
+    showCustomSaveErrors(res.errors,vals,editingId,returnToAdd);
+    return;
+  }
+  var saved=res.food;
+  ui.pendingPublishSave=null;ui.editingCustomId=null;ui.customReturn=false;
+  if(returnToAdd&&state.profile){
+    ui.picker={query:""};
+    ui.amount={food:customFoodObj(saved),grams:100,entryId:null};
+    showModal(amountHTML());
+    if(publishAfter){
+      toast("Saved — publishing…");
+      publishFood(saved.id,{savedFirst:true,background:true});
+    }else toast("Saved "+displayName(saved.name,saved.brand)+" — now choose grams");
+  }else{
+    ui.myFoodsOpen=true;ui.myFoodsQuery="";
+    closeModal();render();
+    if(publishAfter){
+      toast("Saved — publishing…");
+      publishFood(saved.id,{savedFirst:true});
+    }else toast("Saved "+displayName(saved.name,saved.brand));
+  }
+}
 
 /* ---------- shared foods (published by Ali only) ----------
-   Everyone can read the shared list; registering your own food never
-   uploads anything. Publishing needs Ali's admin code, kept in its own
+   Everyone can read the shared list; "Save" on your own food never
+   uploads anything. "Save and publish" uploads in the same tap, and
+   publishing needs Ali's admin code, kept in its own
    localStorage key on his phone only — never in state, never in backups.
    The shared list is cached on the phone so logging works offline. */
 var sharedState={foods:[],fetchedAt:null,loading:false,error:false,lastAttempt:0,
@@ -2301,9 +2399,12 @@ function publishRequest(method,sharedId,cf){
     });
   });
 }
-function wrongCodeModal(){
+function wrongCodeModal(savedFirst){
   showModal('<h2>Wrong admin code</h2>'+
-    '<p>Nothing was published. Check the code and try again.</p>'+
+    '<p>'+(savedFirst?
+      'Your food is saved in My foods. Publishing failed — wrong admin code. '+
+      'Publish later from your list.':
+      'Nothing was published. Check the code and try again.')+'</p>'+
     '<div class="sheet-actions">'+
     '<button class="btn primary" data-action="open-admin-code">Enter code again</button>'+
     '<button class="btn" data-action="modal-close">Close</button></div>');
@@ -2355,22 +2456,47 @@ function finishPublish(cf,result,working,wasUpdate){
   save();
   return wasUpdate?"updated":"published";
 }
-function publishFood(cfId){
+function publishFood(cfId,opts){
+  opts=opts||{};
   var cf=(state.customFoods||[]).filter(function(x){return x.id===cfId;})[0];
-  if(!cf||!adminCode()||ui.publishing)return;
+  if(!cf)return;
+  if(!adminCode()||ui.publishing){
+    if(opts.savedFirst)
+      toast("Saved. Publishing failed — publish later from your list");
+    return;
+  }
   ui.publishing=cfId;refreshSharedUI();
-  publishOne(cf,sharedState.foods.slice()).then(function(outcome){
+  /* An unlinked food refreshes the shared list first: if an earlier
+     publish reached the server but its reply was lost, the food is
+     found by name+brand and adopted/updated — never duplicated. */
+  var linked=!!(cf.sharedId&&String(cf.sharedId).indexOf("pending-")!==0);
+  var start=linked?Promise.resolve():fetchSharedFoods(true);
+  start.then(function(){
+    return publishOne(cf,sharedState.foods.slice());
+  }).then(function(outcome){
     ui.publishing=null;
-    if(outcome==="wrong-code"){refreshSharedUI();wrongCodeModal();return;}
+    if(outcome==="wrong-code"){
+      refreshSharedUI();
+      if(opts.savedFirst&&opts.background)
+        toast("Saved. Publishing failed — wrong admin code. Publish later from your list");
+      else wrongCodeModal(opts.savedFirst);
+      return;
+    }
     if(outcome==="failed"){
       refreshSharedUI();
-      toast("Could not publish — check internet and try again");
+      toast(opts.savedFirst?
+        "Saved. Publishing failed — publish later from your list":
+        "Could not publish — check internet and try again");
       return;
     }
     fetchSharedFoods(true).then(function(){
       refreshSharedUI();
-      toast(outcome==="skipped"?"Already published ✓":
-        (outcome==="updated"?"Updated for everyone ✓":"Published for everyone ✓"));
+      toast(opts.savedFirst?
+        (outcome==="skipped"?"Saved — already published ✓":
+          (outcome==="updated"?"Saved and updated for everyone ✓":
+            "Saved and published for everyone ✓")):
+        (outcome==="skipped"?"Already published ✓":
+          (outcome==="updated"?"Updated for everyone ✓":"Published for everyone ✓")));
     });
   });
 }
@@ -2439,17 +2565,31 @@ function unpublishFood(cfId){
     toast("Could not unpublish — check internet and try again");
   });
 }
-function adminCodeModalHTML(){
-  return '<h2>Publish shared foods (Ali)</h2>'+
+function adminCodeModalHTML(forPublishSave){
+  var pending=forPublishSave?ui.pendingPublishSave:null;
+  var published=!!(pending&&pending.editingId&&
+    isPublishedCustom(customFoodById(pending.editingId)));
+  var h='<h2>Publish shared foods (Ali)</h2>'+
     '<p class="muted">Only Ali can publish shared foods. Enter the admin code '+
-    'once — it is stored only on this phone and never in a backup.</p>'+
+    'once — it is stored only on this phone and never in a backup.'+
+    (pending?' Your food is not saved yet: after the code it will save and '+
+      (published?'update Shared by Ali.':'publish to Shared by Ali.')+
+      ' Or save only, or go back — nothing you typed is lost.':'')+'</p>'+
     '<label class="field"><span>Admin code</span>'+
     '<input type="password" id="admin-code-input" autocomplete="off" '+
     'placeholder="Admin code"></label>'+
     '<div id="admin-code-error"></div>'+
-    '<div class="sheet-actions">'+
-    '<button class="btn primary" data-action="save-admin-code">Save code on this phone</button>'+
-    '<button class="btn" data-action="modal-close">Cancel</button></div>';
+    '<div class="sheet-actions">';
+  if(pending){
+    h+='<button class="btn primary" data-action="save-admin-code-and-publish">'+
+      'Save code, save and '+(published?'update shared':'publish')+'</button>'+
+      '<button class="btn" data-action="save-only-from-code">Save only</button>'+
+      '<button class="btn" data-action="cancel-code-back-to-food">Cancel — back to my food</button>';
+  }else{
+    h+='<button class="btn primary" data-action="save-admin-code">Save code on this phone</button>'+
+      '<button class="btn" data-action="modal-close">Cancel</button>';
+  }
+  return h+'</div>';
 }
 
 /* ---------- private cloud backup ----------
@@ -4238,8 +4378,8 @@ function publishAreaHTML(){
       'style="text-align:left;padding-left:0">Publish shared foods (Ali) ›</button>';
   var hasFoods=(state.customFoods||[]).length>0;
   return '<p class="muted" style="margin-top:0">Publishing is on for this phone. '+
-    'Use Publish / Update / Unpublish under each of your foods in My foods, '+
-    'or publish them all at once.</p>'+
+    'Use Save and publish when adding a food, Publish / Update / Unpublish '+
+    'under each of your foods in My foods, or publish them all at once.</p>'+
     '<div class="profile-actions">'+
     '<button class="btn primary" data-action="restore-shared"'+
     (ui.restoringShared||ui.publishing?" disabled":"")+'>'+
@@ -4508,7 +4648,7 @@ function helpHTML(){
    '<li><b>Read the scales.</b> The big card at the top shows your calories and % of target; below it, protein, carbs and fat. Protein turns green near 100%; calories and fat warn red over 100%.</li>'+
    '<li><b>Fix anything.</b> Tap an entry to change grams with the slider, duplicate or delete it. “Copy yesterday’s food” repeats all of yesterday’s foods in one tap. There are no separate meals — just one list for the day, in the order you added.</li>'+
    '<li><b>Add your foods yourself.</b> My foods starts empty — every food there is one you added. Tap “＋ Add my food”, give it a name, an optional <b>brand</b> (Greek yogurt · AH is a different food from Greek yogurt · Jumbo) and an optional <b>note</b> (for example “1 egg = 50 g”), and copy only four values per 100 g from the package: <b>energy (kcal), protein, carbs and fat (total)</b>. It is saved in My foods for good — edit or delete it any time in Profile.</li>'+
-   '<li><b>Shared foods.</b> Your foods are private to you. Shared foods are published by Ali. Foods you register are private — nobody else sees them. Only Ali publishes foods into “Shared by Ali”, and everyone using the app can add those to their day.</li>'+
+   '<li><b>Shared foods.</b> Your foods are private to you. Shared foods are published by Ali. Foods you register are private — nobody else sees them. Only Ali publishes foods into “Shared by Ali” — he can save a food privately and publish later, or save and publish in one tap — and everyone using the app can add those to their day.</li>'+
    '<li><b>Add activity any time of day.</b> Tap “＋ Add activity” on Today: <b>Walking</b> (low, moderate or high speed + minutes, or enter steps — 10,000 steps ≈ 7.5 km ≈ 94 min at moderate speed), <b>Cross trainer</b> (minutes) or <b>Strength training</b> (light, moderate or heavy + minutes). Morning walk and evening training both count, and the target recalculates immediately. Extra kcal = (MET − 1) × your weight × hours — MET − 1 because resting burn is already in your base. The extra splits 75% to carbs and 25% to fat; <b>protein does not change with activity</b>. Tap an activity to edit or delete it; past days work the same with the date arrows.</li>'+
    '<li><b>Goal target vs real need.</b> The big card is your <b>goal target</b> (rest-day base with your goal adjustment, plus activity). Under the macros, <b>Real need (no goal)</b> shows rest maintenance (BMR × 1.2, no deficit or surplus) + the same activity — eaten minus real need is your true deficit or surplus. Example: rest 2,269 + activity 705 = real need 2,974 kcal; eaten 2,625 → deficit −349 kcal, even if your goal target that day was lower. Within ±50 kcal it says “About maintenance”. Tap “How is this calculated?” for every step. Manual-target users: add sex, age, height and weight in Profile — it only feeds real need, your goal target does not change.</li>'+
    '<li><b>Drink water step by step.</b> The <b>Water to drink</b> card on Today shows how much you drank, your required drinking ml and % — for example 1,250 / 3,597 ml · 35%, with a quiet breakdown: “Total need 4,497 − food water ~900 = drink 3,597 ml”. Total water need = 40 ml × your weight in kg (92 kg → 3,680 ml) + activity extra (walking 250 ml/h, cross trainer 600 ml/h, strength light 300 / moderate 500 / heavy 700 ml/h, prorated by minutes; heavy strength 70 min adds about 817 ml) + goal extra (gain muscle +250 ml/day; lose, recomposition and maintain +0 — hydration does not need a deficit). Estimated water from your logged foods is subtracted: per food, (grams − protein − carbs − fat) × 0,95 — Greek yogurt 200 g (P18 C8 F10) gives about 156 ml, an apple about 139 ml, protein powder almost none. Required to drink is never below 1,000 ml and updates live as you log food or activity. Tap <b>+200 ml</b> (glass), <b>+250 ml</b> or <b>+500 ml</b> (bottle), or enter a custom amount (1–2,000 ml) each time you drink. Entries show the time; edit, delete or undo the last one any time, also on past days with the date arrows. Progress History shows each day\'s water ml and %. Food water is estimated from food weight minus protein/carbs/fat. Drink to thirst; pale-yellow urine is a good sign.</li>'+
@@ -5064,6 +5204,32 @@ document.addEventListener("click",function(ev){
       fetchSharedFoods(false);
       toast("Code saved on this phone — publish buttons are in My foods");
       break;}
+    case "save-admin-code-and-publish":{
+      var pubCodeEl=document.getElementById("admin-code-input");
+      var pubCode=pubCodeEl?pubCodeEl.value.trim():"";
+      if(!pubCode){
+        var pubCodeErr=document.getElementById("admin-code-error");
+        if(pubCodeErr)pubCodeErr.innerHTML='<div class="notice bad">Enter the admin code first.</div>';
+        break;
+      }
+      setAdminCode(pubCode);
+      var pendingPub=ui.pendingPublishSave;
+      if(!pendingPub){
+        closeModal();ui.tab="profile";render();
+        fetchSharedFoods(false);
+        toast("Code saved on this phone — publish buttons are in My foods");
+        break;
+      }
+      doCustomSave(pendingPub.vals,pendingPub.editingId,
+        pendingPub.returnToAdd,true);
+      break;}
+    case "save-only-from-code":{
+      var pendingSaveOnly=ui.pendingPublishSave;
+      if(pendingSaveOnly)
+        doCustomSave(pendingSaveOnly.vals,pendingSaveOnly.editingId,
+          pendingSaveOnly.returnToAdd,false);
+      break;}
+    case "cancel-code-back-to-food":restorePendingCustomForm();break;
     case "remove-admin-code":
       setAdminCode("");
       render();
@@ -5378,27 +5544,8 @@ document.addEventListener("click",function(ev){
       if(ecf){ui.editingCustomId=ecf.id;ui.customReturn=false;
         showModal(customFoodFormHTML(ecf));updateCustomWarning();}
       break;}
-    case "save-custom":{
-      var vals=readCustomForm();
-      var res=saveCustomFood(vals,ui.editingCustomId);
-      if(res.errors){
-        var ebox=document.getElementById("cf-error");
-        if(ebox)ebox.innerHTML='<div class="notice bad">'+res.errors.map(esc).join("<br>")+'</div>';
-        updateCustomWarning();break;
-      }
-      var saved=res.food,returnToAdd=ui.customReturn;
-      ui.editingCustomId=null;ui.customReturn=false;
-      if(returnToAdd&&state.profile){
-        ui.picker={query:""};
-        ui.amount={food:customFoodObj(saved),grams:100,entryId:null};
-        showModal(amountHTML());
-        toast("Saved "+displayName(saved.name,saved.brand)+" — now choose grams");
-      }else{
-        ui.myFoodsOpen=true;ui.myFoodsQuery="";
-        closeModal();render();
-        toast("Saved "+displayName(saved.name,saved.brand));
-      }
-      break;}
+    case "save-custom":attemptCustomSave(false);break;
+    case "save-custom-publish":attemptCustomSave(true);break;
     case "delete-custom":{
       var dcf=(state.customFoods||[]).filter(function(x){return x.id===el.dataset.id;})[0];
       if(!dcf)break;
@@ -5480,8 +5627,8 @@ document.addEventListener("click",function(ev){
       clearTargetDraft();render();
       fetchSharedFoods(true);
       toast("All data deleted");break;
-    case "modal-close":closeModal();break;
-    case "modal-back":closeModal();break;
+    case "modal-close":if(!restorePendingCustomForm())closeModal();break;
+    case "modal-back":if(!restorePendingCustomForm())closeModal();break;
   }
 });
 function editTotalsHTML(en){
