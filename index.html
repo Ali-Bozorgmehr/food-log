@@ -551,10 +551,10 @@ var LS_SYNC_META = "foodLogByAli.syncMeta.v1";
 var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
 var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
-var VERSION = "28 Dec 2026 · Food Log by Ali · Honest scales";
+var VERSION = "29 Dec 2026 · Food Log by Ali · water in graph";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612282600;
+var BUILD_ID = 202612291700;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -4492,7 +4492,9 @@ function graphDays(range){
       need:rn?rn.need:null,deficit:deficit,kg:kg,
       calories:hasFood?eaten:null,
       protein:hasFood?mac.p:null,carbs:hasFood?mac.c:null,
-      fat:hasFood?mac.f:null});
+      fat:hasFood?mac.f:null,
+      water:(day&&((day.water&&day.water.length)||hasFood))
+        ?Math.round(waterDrunk(day)+foodWaterMl(day)):null});
   }
   return days;
 }
@@ -4523,12 +4525,14 @@ var LINE_SERIES=[
   {key:"fat",label:"Fat",unit:"g",color:"#ff6eb4",minPad:5,
    get:function(d){return d.fat;}},
   {key:"carbs",label:"Carbs",unit:"g",color:"#2dd4bf",minPad:10,
-   get:function(d){return d.carbs;}}];
+   get:function(d){return d.carbs;}},
+  {key:"water",label:"Water",unit:"ml",color:"#2196d6",minPad:500,
+   get:function(d){return d.water;}}];
 function sanitizeLinesGraph(v){
-  var keys=["weight","deficit","calories","protein","fat","carbs"];
+  var keys=["weight","deficit","calories","protein","fat","carbs","water"];
   var out={range:30,view:"separate",
     series:{weight:true,deficit:true,calories:false,
-    protein:false,fat:false,carbs:false}};
+    protein:false,fat:false,carbs:false,water:false}};
   if(v&&typeof v==="object"){
     if(v.range===7||v.range===30||v.range==="all")out.range=v.range;
     if(v.view==="separate"||v.view==="indexed")out.view=v.view;
@@ -4553,6 +4557,7 @@ function lineValueText(series,v){
     return "Maintenance 0 kcal";
   }
   if(series.key==="calories")return fmtEU(v)+" kcal";
+  if(series.key==="water")return fmtEU(v)+" ml";
   return fmtEU(v)+" g";
 }
 function lineAxisText(series,v){
