@@ -93,7 +93,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--orange);outline-
 .entry:last-of-type{border-bottom:0}
 .entry .emain{flex:1;min-width:0}
 .entry .ename{font-weight:700}
-.entry .emac{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+.entry .emac{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums;overflow-wrap:break-word}
 .entry .ekcal{font-weight:850;font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
 .entry .epct{display:block;font-size:12px;font-weight:800;color:var(--orange2)}
 .entry .chev{color:var(--muted);font-size:20px}
@@ -571,10 +571,10 @@ var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
 var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
 var STEPS_API = "https://food-log-foods.ali-8fbfaa.workers.dev/steps";
-var VERSION = "30 Dec 2026 · Food Log by Ali · Health steps updated";
+var VERSION = "30 Dec 2026 · Food Log by Ali · Health steps time + edit";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612302000;
+var BUILD_ID = 202612302100;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -728,9 +728,32 @@ function fullDate(iso){return parseISO(iso).toLocaleDateString("en-GB",
    then minutes, then hours, then "yesterday", then the date. A small
    clock skew into the future also reads "just now". */
 function validUpdatedAt(v){
-  if(!v)return null;
+  if(v==null||v==="")return null;
+  /* The steps server sends updated_at as epoch milliseconds
+     (Date.now(), an integer) — accept that, epoch seconds, and
+     ISO strings, and normalize everything to an ISO string. */
+  if(typeof v==="number"||/^\d+(\.\d+)?$/.test(String(v).trim())){
+    var n=+v;
+    if(!(n>0))return null;
+    if(n<100000000000)n*=1000; /* epoch seconds -> milliseconds */
+    var dn=new Date(n);
+    return isNaN(dn.getTime())?null:dn.toISOString();
+  }
   var s=String(v).slice(0,40);
-  return isNaN(new Date(s).getTime())?null:s;
+  var d=new Date(s);
+  return isNaN(d.getTime())?null:d.toISOString();
+}
+function healthTimestampMs(v){
+  var s=validUpdatedAt(v);
+  return s?new Date(s).getTime():null;
+}
+/* Steps typed by hand: "1388", "1.388" and "1,388" (thousands
+   separator, dot or comma) all mean 1388. Anything else is NaN. */
+function parseStepsInput(v){
+  var t=String(v==null?"":v).trim().replace(/\s+/g,"");
+  if(/^\d{1,3}([.,]\d{3})+$/.test(t))return parseInt(t.replace(/[.,]/g,""),10);
+  if(/^\d+([.,]0+)?$/.test(t))return parseInt(t,10);
+  return NaN;
 }
 function relativeAgo(iso,nowMs){
   var d=new Date(iso||"");
@@ -1232,6 +1255,13 @@ function sanitizeActivities(list){
       seenAuto=true;item.source="apple-health-steps";
       var upd=validUpdatedAt(a.updated_at);
       if(upd)item.updated_at=upd; /* server time, for "updated … ago" */
+      if(a.manualEdited){
+        item.manualEdited=true;
+        var med=validUpdatedAt(a.manualEditedAt);
+        if(med)item.manualEditedAt=med;
+        var mbase=validUpdatedAt(a.manualBaseUpdatedAt);
+        if(mbase)item.manualBaseUpdatedAt=mbase;
+      }
     }
     if(/^([01]\d|2[0-3]):[0-5]\d$/.test(String(a.time||"")))item.time=String(a.time);
     out.push(item);
@@ -3304,14 +3334,14 @@ function healthPaused(iso){return healthMeta.pausedDates.indexOf(iso)>=0;}
    itself, with the last fetched value as fallback for activities
    saved before updated_at was kept. */
 function healthUpdatedAtFor(a,dayDate){
-  if(a&&validUpdatedAt(a.updated_at))return a.updated_at;
+  if(a&&validUpdatedAt(a.updated_at))return validUpdatedAt(a.updated_at);
   if(dayDate===todayISO()&&validUpdatedAt(healthMeta.lastServerUpdatedAt))
-    return healthMeta.lastServerUpdatedAt;
+    return validUpdatedAt(healthMeta.lastServerUpdatedAt);
   return null;
 }
 function healthLastUpdatedAt(){
   if(validUpdatedAt(healthMeta.lastServerUpdatedAt))
-    return healthMeta.lastServerUpdatedAt;
+    return validUpdatedAt(healthMeta.lastServerUpdatedAt);
   var day=state.days[todayISO()];
   var auto=null;
   ((day&&day.activities)||[]).forEach(function(a){
@@ -3486,6 +3516,20 @@ function healthFetch(date,code){
    speed (MET 3.5, 0.75 m per step, 4.8 km/h), extra kcal =
    (MET − 1) × weight × hours, split 75% carbs / 25% fat by
    activityTotals like every activity. */
+/* A manual edit holds until a NEW Health updated_at arrives
+   (newer than the one known when the user edited); then Health
+   wins and the manual mark clears. No new timestamp — including
+   a fetch with no timestamp at all — keeps the manual value. */
+function manualStepsHold(auto,updatedAt){
+  if(!auto||!auto.manualEdited)return false;
+  var incoming=healthTimestampMs(updatedAt);
+  if(incoming==null)return true;
+  var base=healthTimestampMs(auto.manualBaseUpdatedAt);
+  if(base==null)base=healthTimestampMs(auto.updated_at);
+  if(base!=null)return incoming<=base;
+  var edited=healthTimestampMs(auto.manualEditedAt);
+  return edited!=null?incoming<=edited:true;
+}
 function upsertHealthSteps(date,steps,updatedAt){
   steps=Math.round(numOr(steps));
   if(healthPaused(date))return false;
@@ -3493,6 +3537,7 @@ function upsertHealthSteps(date,steps,updatedAt){
   var acts=existing?(existing.activities||[]):[];
   var auto=null;
   acts.forEach(function(a){if(isAutoSteps(a))auto=a;});
+  if(manualStepsHold(auto,updatedAt))return false;
   if(!(steps>0)){
     if(!auto)return false;
     existing.activities=acts.filter(function(a){return !isAutoSteps(a);});
@@ -3548,13 +3593,13 @@ function syncHealthSteps(manual,codeOverride){
     if(result.status!==200||!result.data)return;
     anyAnswer=true;
     var steps=Math.round(numOr(result.data.steps));
+    var serverUpd=validUpdatedAt(result.data.updated_at);
     if(date===today){
       gotToday=true;healthMeta.lastSteps=steps;
-      if(result.data.updated_at)
-        healthMeta.lastServerUpdatedAt=String(result.data.updated_at);
+      if(serverUpd)healthMeta.lastServerUpdatedAt=serverUpd;
     }
     if(healthMeta.choices.steps&&
-       upsertHealthSteps(date,steps,result.data.updated_at))
+       upsertHealthSteps(date,steps,serverUpd))
       changed=true; /* Steps unchecked: keep existing, create nothing */
   }
   return healthFetch(today,code).then(function(r){
@@ -3622,6 +3667,19 @@ function turnOnHealthSteps(){
         " · "+fmtSteps(healthMeta.lastSteps)+" steps today":""));
   });
 }
+function healthAutoPreviewHTML(day,a,raw){
+  var steps=parseStepsInput(raw);
+  if(isNaN(steps)||steps<1||steps>100000)
+    return '<p class="muted" style="margin:0">Enter steps between 1 and '+
+      '100.000, for example 1388 or 1.388.</p>';
+  var kg=numOr(a.weightKg);
+  if(!(kg>0)){var known=weightForActivity(day);kg=known?known.kg:0;}
+  var minutes=Math.max(1,stepsToMinutes(steps));
+  var kcal=kg>0?Math.round((activityMet("walking","moderate")-1)*kg*
+    (stepsDistanceKm(steps)/4.8)):0;
+  return '<p style="margin:0"><b>'+fmtSteps(steps)+' steps</b> · '+minutes+
+    ' min · +'+fmt(kcal)+' kcal</p>';
+}
 function healthAutoSheetHTML(day,a){
   var upd=healthUpdatedAtFor(a,day.date);
   return '<div class="spread"><h2 style="margin:0">👟 Apple Health steps</h2>'+
@@ -3629,13 +3687,21 @@ function healthAutoSheetHTML(day,a){
     '<p class="sheet-macros">'+fmtSteps(a.steps)+' steps · '+a.minutes+' min · +'+
     fmt(a.kcal)+' kcal</p>'+
     '<p class="muted">'+prettyDate(day.date)+' · '+fullDate(day.date)+
+    (a.manualEdited?' · ✏️ edited manually':'')+
     (upd?' · '+updatedAgoHTML(upd):'')+'</p>'+
-    '<p>This activity comes from <b>Apple Health</b> (steps only) and '+
-    'updates by itself about every hour, so it cannot be edited here. '+
-    'Extra kcal = (MET 3.5 − 1) × '+r1(a.weightKg)+' kg × hours at '+
-    'moderate walking speed, split 75% carbs and 25% fat; protein '+
-    'does not change.</p>'+
+    '<label class="field"><span>Steps <span class="hint">(edit by hand — '+
+    'for example 1388 or 1.388)</span></span>'+
+    '<input type="text" inputmode="numeric" id="health-steps-edit" value="'+
+    esc(a.steps)+'" autocomplete="off" aria-label="Steps"></label>'+
+    '<div class="act-preview" id="health-steps-preview">'+
+    healthAutoPreviewHTML(day,a,a.steps)+'</div>'+
+    '<p class="muted">✏️ Your manual steps stay until a new Apple Health '+
+    'update arrives — then Health wins. Extra kcal = (MET 3.5 − 1) × '+
+    r1(a.weightKg)+' kg × hours at moderate walking speed, split 75% '+
+    'carbs and 25% fat; protein does not change.</p>'+
     '<div class="sheet-actions">'+
+    '<button class="btn primary" data-action="health-auto-save" '+
+    'data-date="'+esc(day.date)+'">Save steps</button>'+
     '<button class="btn danger" data-action="health-auto-delete" '+
     'data-date="'+esc(day.date)+'">Remove for this day</button>'+
     '<button class="btn" data-action="modal-close">Close</button></div>'+
@@ -4234,11 +4300,13 @@ function activityRowHTML(a,dayDate){
     var updText=updatedAgoText(upd);
     return '<button class="entry" data-action="edit-activity" data-id="'+esc(a.id)+'" '+
       'aria-label="Apple Health steps, '+fmtSteps(a.steps)+' steps'+
+      (a.manualEdited?', edited manually':'')+
       (updText?', '+esc(updText):'')+', plus '+fmt(a.kcal)+' kcal">'+
       '<span class="emain"><span class="ename">👟 Apple Health steps · '+
-      fmtSteps(a.steps)+' steps'+
-      (upd?' · '+updatedAgoHTML(upd):'')+'</span>'+
-      '<div class="emac">'+a.minutes+' min · auto from Apple Health</div></span>'+
+      fmtSteps(a.steps)+' steps</span>'+
+      '<div class="emac">'+a.minutes+' min · auto from Apple Health'+
+      (a.manualEdited?' · ✏️ edited manually':'')+
+      (upd?' · '+updatedAgoHTML(upd):'')+'</div></span>'+
       '<span class="ekcal">+'+fmt(a.kcal)+' kcal</span><span class="chev">›</span></button>';
   }
   return '<button class="entry" data-action="edit-activity" data-id="'+esc(a.id)+'" '+
@@ -4526,7 +4594,8 @@ function daySummaryText(day){
   });
   if(day.entries&&day.entries.length)lines.push("");
   (day.activities||[]).forEach(function(a){
-    lines.push("• "+(isAutoSteps(a)?"👟 Apple Health steps":activityTitle(a))+
+    lines.push("• "+(isAutoSteps(a)?"👟 Apple Health steps"+
+        (a.manualEdited?" (✏️ edited manually)":""):activityTitle(a))+
       " — "+a.minutes+" min"+
       (a.steps?" ("+fmt(a.steps)+" steps)":"")+" — +"+fmt(a.kcal)+" kcal");
   });
@@ -5840,7 +5909,7 @@ function helpHTML(){
    '<li><b>Goal target vs real need.</b> The big card is your <b>goal target</b> (rest-day base with your goal adjustment, plus activity). Under the macros, <b>Real need (no goal)</b> shows rest maintenance (BMR × 1.2, no deficit or surplus) + the same activity — eaten minus real need is your true deficit or surplus. Example: rest 2,269 + activity 705 = real need 2,974 kcal; eaten 2,625 → deficit −349 kcal, even if your goal target that day was lower. Within ±50 kcal it says “About maintenance”. Tap “How is this calculated?” for every step. Manual-target users: add sex, age, height and weight in Profile — it only feeds real need, your goal target does not change.</li>'+
    '<li><b>Drink water step by step.</b> The <b>Water to drink</b> card on Today shows drunk against required — for example 1,250 / 3,597 ml · 35%, then “Still to drink” below. Under it the breakdown is always visible: total need 4,497 ml, minus from food &amp; drinks ~900 ml (milk, yogurt…), equals required to drink 3,597 ml, drunk 1,250 ml. Water from food is subtracted from what you must drink — it is not added to drunk. Milk and protein drinks added as food lower the required ml automatically — do not add them again with the buttons. Total water need = 40 ml × your weight in kg (92 kg → 3,680 ml) + activity extra (walking 250 ml/h, cross trainer 600 ml/h, strength light 300 / moderate 500 / heavy 700 ml/h, prorated by minutes; heavy strength 70 min adds about 817 ml) + goal extra (gain muscle +250 ml/day; lose, recomposition and maintain +0 — hydration does not need a deficit). Estimated water from your logged foods is subtracted: per food, (grams − protein − carbs − fat) × 0,95 — Greek yogurt 200 g (P18 C8 F10) gives about 156 ml, an apple about 139 ml, protein powder almost none. Required to drink is never below 1,000 ml and updates live as you log food or activity. Tap <b>+200 ml</b> (glass), <b>+250 ml</b> or <b>+500 ml</b> (bottle), or enter a custom amount (1–2,000 ml) each time you drink. Entries show the time; edit, delete or undo the last one any time, also on past days with the date arrows. Progress History shows each day\'s drunk ml against required ml and %. Food water is estimated from food weight minus protein/carbs/fat. Drink to thirst; pale-yellow urine is a good sign.</li>'+
    '<li><b>Log your weight</b> once a day in the <b>Weight today</b> card on Today, right under your calories — for example 91,6 kg, decimal comma works. Tap Edit to change it; the date arrows let you add or fix a past day. It shows your change vs yesterday and your 7-day average, and feeds the two graphs in Progress: <b>Weight trend</b> shows only your weight (7 / 30 / All days, tap a day for its weight), and <b>Relationship with weight</b> lets you check deficit, calories, protein, fat and carbs against your weight. Kg, kcal and grams are not the same scale, so <b>Separate graphs</b> (the default) stacks one small graph per value on the same dates, each with its own real-unit scale, while <b>Indexed %</b> shows every value as % of its average in the period (100 = average, 7-day average lines). Tap a day for the real numbers. Your latest weight is also used for activity, required water and real need.</li>'+
-   '<li><b>Apple Health steps.</b> In Profile, <b>Connect health (Apple Health)</b> is for everyone: choose which activities may be checked (steps, walking minutes, cross trainer, strength training — steps sync is live today, the rest are saved preferences), generate your own sync code or enter an existing one, and send the ready-made instruction to your own Muse. A web app cannot read Apple Health directly, so your Muse reads only what you allow and sends it about every hour; Food Log fetches them on open, when you come back, and every hour while open. They appear as one walking activity per day and raise that day\'s target like steps you add yourself — if you also add steps manually, the app warns about a possible double count. Tap the auto activity to remove it for that day only (auto steps resume tomorrow); turn sync off in Profile to stop updates. The steps code stays only on this phone and is never in a backup.</li>'+
+   '<li><b>Apple Health steps.</b> In Profile, <b>Connect health (Apple Health)</b> is for everyone: choose which activities may be checked (steps, walking minutes, cross trainer, strength training — steps sync is live today, the rest are saved preferences), generate your own sync code or enter an existing one, and send the ready-made instruction to your own Muse. A web app cannot read Apple Health directly, so your Muse reads only what you allow and sends it about every hour; Food Log fetches them on open, when you come back, and every hour while open. They appear as one walking activity per day and raise that day\'s target like steps you add yourself — if you also add steps manually, the app warns about a possible double count. Tap the auto activity to edit its steps by hand (✏️ edited manually — your value stays until a new Apple Health update arrives, then Health wins) or to remove it for that day only (auto steps resume tomorrow); turn sync off in Profile to stop updates. The steps code stays only on this phone and is never in a backup.</li>'+
    '<li><b>Cloud backup.</b> In Profile, turn on cloud backup and save your backup code somewhere safe — it is the only key. Your my foods, food log, water, activities, weight and target then back up automatically after every change. Delete the Home Screen icon, reinstall, tap “I have a backup code”, enter the code, and everything returns. No account or email; the server stores only a hash of your code, never the code itself. The Shared by Ali list is already safe on the server.</li>'+
    '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating — also from your own manual target. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself, and you can turn auto-adjust off in Profile.</li>'+
    '</ol>'+
@@ -6009,6 +6078,12 @@ document.addEventListener("input",function(ev){
     ui.activity.minutes=el.value;updateActivityUI();return;}
   if(el.id==="act-steps"&&ui.activity){
     ui.activity.steps=el.value;updateActivityUI();return;}
+  if(el.id==="health-steps-edit"){
+    var hp=document.getElementById("health-steps-preview");
+    var hday=currentDay();
+    var hauto=hday?(hday.activities||[]).filter(isAutoSteps)[0]:null;
+    if(hp&&hday&&hauto)hp.innerHTML=healthAutoPreviewHTML(hday,hauto,el.value);
+    return;}
   if(el.id==="act-weight"&&ui.activity){
     ui.activity.weightInput=el.value;updateActivityUI();return;}
   if(el.id==="amount-slider"&&ui.amount){
@@ -6084,6 +6159,10 @@ document.addEventListener("keydown",function(ev){
     ev.preventDefault();
     var wb=document.querySelector('[data-action="water-custom"]');
     if(wb)wb.click();}
+  if(ev.key==="Enter"&&ev.target&&ev.target.id==="health-steps-edit"){
+    ev.preventDefault();
+    var hb=document.querySelector('[data-action="health-auto-save"]');
+    if(hb)hb.click();}
   if(ev.key==="Enter"&&ev.target&&ev.target.id==="water-edit-ml"){
     ev.preventDefault();
     var wsb=document.querySelector('[data-action="water-edit-save"]');
@@ -6624,7 +6703,10 @@ document.addEventListener("click",function(ev){
       day=currentDay();
       var ea=(day.activities||[]).filter(function(x){return x.id===el.dataset.id;})[0];
       if(!ea)break;
-      if(isAutoSteps(ea)){showModal(healthAutoSheetHTML(day,ea));break;}
+      if(isAutoSteps(ea)){showModal(healthAutoSheetHTML(day,ea));
+        var hsi=document.getElementById("health-steps-edit");
+        if(hsi){hsi.focus();hsi.select();}
+        break;}
       ui.activity={id:ea.id,type:ea.type,level:ea.level,
         mode:ea.steps?"steps":"minutes",minutes:ea.minutes,
         steps:ea.steps||10000,weightInput:ea.weightKg||"",invalid:false};
@@ -6835,6 +6917,36 @@ document.addEventListener("click",function(ev){
       healthMeta.enabled=false;ui.healthError="";ui.healthCodeDraft="";
       setStepsCode("");saveHealthMeta();render();
       toast("Steps code removed from this phone");break;
+    case "health-auto-save":{
+      var sdate=el.dataset.date||ui.date;
+      var sday=state.days[sdate];
+      var sauto=sday?(sday.activities||[]).filter(isAutoSteps)[0]:null;
+      var sinput=document.getElementById("health-steps-edit");
+      if(!sday||!sauto||!sinput)break;
+      var ssteps=parseStepsInput(sinput.value);
+      if(isNaN(ssteps)||ssteps<1||ssteps>100000){
+        toast("Enter steps between 1 and 100.000, for example 1388 or 1.388");
+        sinput.focus();break;}
+      if(ssteps===sauto.steps){closeModal();render();
+        toast("Steps unchanged · "+fmtSteps(ssteps)+" steps");break;}
+      var skg=numOr(sauto.weightKg);
+      if(!(skg>0)){var sknown=weightForActivity(sday);skg=sknown?sknown.kg:0;}
+      if(!(skg>0)){toast("Add your weight first — steps need it for kcal");
+        break;}
+      var sbase=healthUpdatedAtFor(sauto,sdate);
+      sauto.steps=ssteps;
+      sauto.minutes=Math.max(1,stepsToMinutes(ssteps));
+      sauto.weightKg=r1(skg);
+      sauto.kcal=Math.round((activityMet("walking","moderate")-1)*skg*
+        (stepsDistanceKm(ssteps)/4.8));
+      sauto.manualEdited=true;
+      sauto.manualEditedAt=new Date().toISOString();
+      if(sbase){sauto.manualBaseUpdatedAt=sbase;sauto.updated_at=sbase;}
+      else delete sauto.manualBaseUpdatedAt;
+      save();closeModal();render();
+      toast("✏️ Steps saved manually · "+fmtSteps(ssteps)+" steps · +"+
+        fmt(sauto.kcal)+" kcal — until the next Health update");
+      break;}
     case "health-auto-delete":{
       var hdate=el.dataset.date||ui.date;
       var hday=state.days[hdate];
