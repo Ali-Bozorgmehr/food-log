@@ -426,6 +426,18 @@ input.code-input{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospac
   border:1px solid var(--line);background:var(--panel2);font-weight:750;font-size:14px}
 .water-entry button.danger{color:#ff8a7d;border-color:#5a2b27}
 .water-breakdown{color:var(--muted);font-size:15px;font-weight:700;margin:8px 0 0;font-variant-numeric:tabular-nums}
+.water-rows{margin:14px 0 2px}
+.water-row{display:grid;grid-template-columns:1fr auto;gap:6px 14px;align-items:baseline;
+  padding:10px 0;border-bottom:1px solid var(--line)}
+.water-row .wlabel{font-size:16.5px;font-weight:750;line-height:1.35}
+.water-row .wval{font-size:19px;font-weight:900;white-space:nowrap;font-variant-numeric:tabular-nums}
+.water-row.food .wval{color:#8fd4ff}
+.water-row.required{border-top:2px solid var(--line)}
+.water-row.required .wlabel{font-size:17.5px;font-weight:900}
+.water-row.required .wval{font-size:21px;color:#4cc3ff}
+.water-row.required .wval.ok{color:var(--green)}
+.water-note{color:var(--muted);font-size:14.5px;font-weight:650;line-height:1.5;margin:12px 0 0}
+.water-note b{color:#8fd4ff}
 .water-guide{color:var(--muted);font-size:14px;font-weight:650;margin:14px 0 0;line-height:1.5}
 .water-card details{margin-top:8px}
 .water-card details summary{min-height:44px;font-size:15px}
@@ -551,10 +563,10 @@ var LS_SYNC_META = "foodLogByAli.syncMeta.v1";
 var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
 var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
-var VERSION = "29 Dec 2026 · Food Log by Ali · water in graph";
+var VERSION = "30 Dec 2026 · Food Log by Ali · Food water visible";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612291700;
+var BUILD_ID = 202612301600;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -1009,7 +1021,9 @@ function waterStepsHTML(day,info){
       fmt(info.totalNeed)+' − food water ~'+fmt(info.foodMl)+' = '+
       fmt(info.rawDrink)+' ml'+
       (info.floored?', raised to the minimum <b>1,000 ml</b>':
-        ' = <b>'+fmt(info.required)+' ml to drink</b>')+'.</li>';
+        ' = <b>'+fmt(info.required)+' ml to drink</b>')+
+      '<br>Drunk so far: '+fmt(info.drunk)+' ml. Still to drink: <b>'+
+      fmt(Math.max(0,info.left))+' ml</b>.</li>';
   }else{
     h+='<li><b>Step 5 — Required to drink.</b> Total need − '+
       'estimated food water, never below 1,000 ml.</li>';
@@ -1023,7 +1037,7 @@ function waterHTML(day){
   var reached=info.required!=null&&info.drunk>=info.required;
   var h='<section class="water-card" id="water-card" '+
     'aria-label="Water to drink">'+
-    '<div class="water-head"><h2>Water to drink</h2>'+
+    '<div class="water-head"><h2>💧 Water to drink</h2>'+
     (info.pct!=null?'<span class="water-pct'+(reached?' ok':'')+'">'+
       r0(info.pct)+'%</span>':'')+'</div>';
   if(info.required!=null){
@@ -1032,23 +1046,43 @@ function waterHTML(day){
       '<div class="bar"><i class="water'+(reached?' ok':'')+
       '" style="width:'+clamp(info.pct,0,100)+'%"></i></div>'+
       '<p class="water-left'+(reached?' ok':'')+'">'+
-      (reached?'Goal reached ✓'+(info.drunk>info.required?
-        ' +'+fmt(info.drunk-info.required)+' ml':'')
-        :fmt(info.left)+' ml left')+'</p>'+
-      '<p class="water-breakdown">Total need '+fmt(info.totalNeed)+
-      ' − food water ~'+fmt(info.foodMl)+
-      (info.floored?' → minimum drink 1,000 ml'
-        :' = drink '+fmt(info.rawDrink)+' ml')+'</p>';
+      (reached?'Still to drink: 0 ml — goal reached ✓'+
+        (info.drunk>info.required?
+          ' (+'+fmt(info.drunk-info.required)+' ml extra)':'')
+        :'Still to drink: '+fmt(info.left)+' ml')+'</p>';
   }else{
-    h+='<p class="water-big">'+fmt(info.drunk)+' ml drunk</p>'+
-      '<p class="water-breakdown">Food water so far: ~'+
-      fmt(info.foodMl)+' ml estimated</p>'+
-      '<button class="water-missing" data-action="goto-real-need">'+
+    h+='<p class="water-big">'+fmt(info.drunk)+' ml drunk</p>';
+  }
+  /* Food water is SUBTRACTED from the total need — never added to
+     drunk. The subtraction is always visible, so adding milk visibly
+     raises the food row and lowers required / still to drink. */
+  h+='<div class="water-rows">'+
+    (info.totalNeed!=null?
+      '<div class="water-row"><span class="wlabel">Total need</span>'+
+      '<span class="wval">'+fmt(info.totalNeed)+' ml</span></div>':'')+
+    '<div class="water-row food"><span class="wlabel">− From food &amp; drinks '+
+    '<span class="muted">(milk, yogurt…)</span></span>'+
+    '<span class="wval">~'+fmt(info.foodMl)+' ml</span></div>'+
+    (info.required!=null?
+      '<div class="water-row required"><span class="wlabel">= Required to drink'+
+      (info.floored?' <span class="muted">(minimum)</span>':'')+'</span>'+
+      '<span class="wval'+(reached?' ok':'')+'">'+fmt(info.required)+
+      ' ml</span></div>':'')+
+    '<div class="water-row"><span class="wlabel">Drunk '+
+    '<span class="muted">(water / tea / coffee)</span></span>'+
+    '<span class="wval">'+fmt(info.drunk)+' ml</span></div>'+
+    '</div>';
+  if(info.required==null){
+    h+='<button class="water-missing" data-action="goto-real-need">'+
       '<b>Required to drink: 40 ml × your weight</b> + activity '+
-      'and goal extra − estimated food water.<br>'+
+      'and goal extra − water from food &amp; drinks.<br>'+
       'Add your weight in Profile body data to see your required '+
       'ml ›</button>';
   }
+  h+='<p class="water-note"><b>Milk and protein drinks added as food '+
+    'are subtracted automatically</b> — don\'t add them again with the '+
+    'buttons below. The buttons are only for plain water, tea and '+
+    'coffee.</p>';
   h+='<div class="water-quick" role="group" aria-label="Add water">'+
     '<button data-action="water-add" data-ml="200">+200 ml<span>glass</span></button>'+
     '<button data-action="water-add" data-ml="250">+250 ml<span>glass</span></button>'+
@@ -1074,9 +1108,9 @@ function waterHTML(day){
     '<button class="quiet-btn" data-action="water-undo">Undo last (+'+
       fmt(entries[entries.length-1].ml)+' ml)</button>';
   }else{
-    h+='<p class="muted" style="margin:14px 0 0">Nothing yet '+
+    h+='<p class="muted" style="margin:14px 0 0">No plain drinks yet '+
       (isToday?"today":"that day")+
-      '. Tap +200, +250 or +500 ml each time you drink.</p>';
+      '. Tap +200, +250 or +500 ml for water, tea or coffee.</p>';
   }
   h+='<details><summary>How is required drinking calculated?</summary>'+
     waterStepsHTML(day,info)+'</details>'+
@@ -3656,11 +3690,14 @@ function updateScalesUI(day){
 }
 function entryHTML(e,target){
   var m=entryMacros(e);
+  var fw=entryFoodWaterMl(e);
   return '<button class="entry" data-action="entry-sheet" data-id="'+esc(e.id)+'" '+
-    'aria-label="'+esc(entryDisplayName(e))+', '+fmt(m.kcal)+' kcal"><span class="emain">'+
+    'aria-label="'+esc(entryDisplayName(e))+', '+fmt(m.kcal)+' kcal'+
+    (fw>=10?', about '+fmt(fw)+' ml water':'')+'"><span class="emain">'+
     '<span class="ename">'+esc(e.name)+'</span>'+brandHTML(e.brand)+
     '<div class="emac">'+(e.grams?fmtGrams(e.grams)+' g':'')+
-    (e.time?(e.grams?' · ':'')+esc(e.time):'')+'</div></span>'+
+    (fw>=10?' · 💧 ~'+fmt(fw)+' ml water':'')+
+    (e.time?((e.grams||fw>=10)?' · ':'')+esc(e.time):'')+'</div></span>'+
     '<span class="ekcal">'+fmt(m.kcal)+' kcal</span><span class="chev">›</span></button>';
 }
 function entryNote(e){
@@ -3998,13 +4035,14 @@ function daySummaryText(day){
     fmt(rn.activity)+" = "+fmt(rn.need)+" kcal · "+realNeedDiffText(rn).text);
   var wi=waterInfo(day);
   if(wi.drunk>0||wi.required!=null)
-    lines.push("Water to drink: "+fmt(wi.drunk)+" ml drunk"+
-      (wi.required!=null?" of "+fmt(wi.required)+" ml required ("+
+    lines.push("Water to drink: drunk "+fmt(wi.drunk)+" ml"+
+      (wi.required!=null?" / required "+fmt(wi.required)+" ml ("+
         r0(wi.pct)+"%)"+
-        (wi.left>0?" · "+fmt(wi.left)+" ml left":" · goal reached ✓")+
-        " · total need "+fmt(wi.totalNeed)+" − food water ~"+
-        fmt(wi.foodMl)+" ml estimated"
-        :" · food water ~"+fmt(wi.foodMl)+" ml estimated"));
+        (wi.left>0?" · still to drink "+fmt(wi.left)+" ml"
+          :" · still to drink 0 ml, goal reached ✓")+
+        " · total need "+fmt(wi.totalNeed)+" − from food & drinks ~"+
+        fmt(wi.foodMl)+" ml"
+        :" · from food & drinks ~"+fmt(wi.foodMl)+" ml subtracted"));
   if(day.weight)lines.push("Weight: "+r1(numOr(day.weight))+" kg");
   lines.push("Day total: "+fmt(e.kcal)+" kcal ("+pct(e.kcal,t.kcal)+"%) · P "+fmt(e.p)+
     " g ("+pct(e.p,t.protein)+"%) · C "+fmt(e.c)+" g ("+pct(e.c,t.carbs)+"%) · F "+
@@ -4492,9 +4530,7 @@ function graphDays(range){
       need:rn?rn.need:null,deficit:deficit,kg:kg,
       calories:hasFood?eaten:null,
       protein:hasFood?mac.p:null,carbs:hasFood?mac.c:null,
-      fat:hasFood?mac.f:null,
-      water:(day&&((day.water&&day.water.length)||hasFood))
-        ?Math.round(waterDrunk(day)+foodWaterMl(day)):null});
+      fat:hasFood?mac.f:null});
   }
   return days;
 }
@@ -4525,14 +4561,12 @@ var LINE_SERIES=[
   {key:"fat",label:"Fat",unit:"g",color:"#ff6eb4",minPad:5,
    get:function(d){return d.fat;}},
   {key:"carbs",label:"Carbs",unit:"g",color:"#2dd4bf",minPad:10,
-   get:function(d){return d.carbs;}},
-  {key:"water",label:"Water",unit:"ml",color:"#2196d6",minPad:500,
-   get:function(d){return d.water;}}];
+   get:function(d){return d.carbs;}}];
 function sanitizeLinesGraph(v){
-  var keys=["weight","deficit","calories","protein","fat","carbs","water"];
+  var keys=["weight","deficit","calories","protein","fat","carbs"];
   var out={range:30,view:"separate",
     series:{weight:true,deficit:true,calories:false,
-    protein:false,fat:false,carbs:false,water:false}};
+    protein:false,fat:false,carbs:false}};
   if(v&&typeof v==="object"){
     if(v.range===7||v.range===30||v.range==="all")out.range=v.range;
     if(v.view==="separate"||v.view==="indexed")out.view=v.view;
@@ -4557,7 +4591,6 @@ function lineValueText(series,v){
     return "Maintenance 0 kcal";
   }
   if(series.key==="calories")return fmtEU(v)+" kcal";
-  if(series.key==="water")return fmtEU(v)+" ml";
   return fmtEU(v)+" g";
 }
 function lineAxisText(series,v){
@@ -4909,7 +4942,7 @@ function progressHTML(){
     '</div>'+
     (ws.actKcal?'<p class="muted" style="margin:16px 0 0">Activity added +'+fmt(ws.actKcal)+
       ' kcal over '+ws.actDays+' day'+(ws.actDays===1?"":"s")+' this week.</p>':'')+
-    (ws.avgWater?'<p class="muted" style="margin:10px 0 0">Water: average '+
+    (ws.avgWater?'<p class="muted" style="margin:10px 0 0">Water drunk: average '+
       fmt(ws.avgWater)+' ml/day over '+ws.waterDays+' day'+
       (ws.waterDays===1?"":"s")+' this week.</p>':'')+
     '</section>';
@@ -4923,8 +4956,9 @@ function progressHTML(){
         '<span>'+prettyDate(iso)+' · '+parseISO(iso).toLocaleDateString("en-GB",{day:"numeric",month:"short"})+'</span>'+
         '<span class="small muted">'+(d.weight?r1(+d.weight)+" kg · ":"")+(e.kcal?fmt(e.kcal)+" kcal":"")+
         (act.kcal?" · +"+fmt(act.kcal)+" activity":"")+
-        (wi.drunk?" · 💧 "+fmt(wi.drunk)+" ml"+
-          (wi.pct!=null?" ("+r0(wi.pct)+"%)":""):"")+
+        (wi.drunk>0?" · 💧 "+fmt(wi.drunk)+
+          (wi.required!=null?" / "+fmt(wi.required)+" ml ("+
+            r0(wi.pct)+"%)":" ml"):"")+
         '</span></button>';
     });
     h+='</section>';
@@ -5301,7 +5335,7 @@ function helpHTML(){
    '<li><b>Shared foods.</b> Your foods are private to you. Shared foods are published by Ali. Foods you register are private — nobody else sees them. Only Ali publishes foods into “Shared by Ali” — he can save a food privately and publish later, or save and publish in one tap — and everyone using the app can add those to their day.</li>'+
    '<li><b>Add activity any time of day.</b> Tap “＋ Add activity” on Today: <b>Walking</b> (low, moderate or high speed + minutes, or enter steps — 10,000 steps ≈ 7.5 km ≈ 94 min at moderate speed), <b>Cross trainer</b> (minutes) or <b>Strength training</b> (light, moderate or heavy + minutes). Morning walk and evening training both count, and the target recalculates immediately. Extra kcal = (MET − 1) × your weight × hours — MET − 1 because resting burn is already in your base. The extra splits 75% to carbs and 25% to fat; <b>protein does not change with activity</b>. Tap an activity to edit or delete it; past days work the same with the date arrows.</li>'+
    '<li><b>Goal target vs real need.</b> The big card is your <b>goal target</b> (rest-day base with your goal adjustment, plus activity). Under the macros, <b>Real need (no goal)</b> shows rest maintenance (BMR × 1.2, no deficit or surplus) + the same activity — eaten minus real need is your true deficit or surplus. Example: rest 2,269 + activity 705 = real need 2,974 kcal; eaten 2,625 → deficit −349 kcal, even if your goal target that day was lower. Within ±50 kcal it says “About maintenance”. Tap “How is this calculated?” for every step. Manual-target users: add sex, age, height and weight in Profile — it only feeds real need, your goal target does not change.</li>'+
-   '<li><b>Drink water step by step.</b> The <b>Water to drink</b> card on Today shows how much you drank, your required drinking ml and % — for example 1,250 / 3,597 ml · 35%, with a quiet breakdown: “Total need 4,497 − food water ~900 = drink 3,597 ml”. Total water need = 40 ml × your weight in kg (92 kg → 3,680 ml) + activity extra (walking 250 ml/h, cross trainer 600 ml/h, strength light 300 / moderate 500 / heavy 700 ml/h, prorated by minutes; heavy strength 70 min adds about 817 ml) + goal extra (gain muscle +250 ml/day; lose, recomposition and maintain +0 — hydration does not need a deficit). Estimated water from your logged foods is subtracted: per food, (grams − protein − carbs − fat) × 0,95 — Greek yogurt 200 g (P18 C8 F10) gives about 156 ml, an apple about 139 ml, protein powder almost none. Required to drink is never below 1,000 ml and updates live as you log food or activity. Tap <b>+200 ml</b> (glass), <b>+250 ml</b> or <b>+500 ml</b> (bottle), or enter a custom amount (1–2,000 ml) each time you drink. Entries show the time; edit, delete or undo the last one any time, also on past days with the date arrows. Progress History shows each day\'s water ml and %. Food water is estimated from food weight minus protein/carbs/fat. Drink to thirst; pale-yellow urine is a good sign.</li>'+
+   '<li><b>Drink water step by step.</b> The <b>Water to drink</b> card on Today shows drunk against required — for example 1,250 / 3,597 ml · 35%, then “Still to drink” below. Under it the breakdown is always visible: total need 4,497 ml, minus from food &amp; drinks ~900 ml (milk, yogurt…), equals required to drink 3,597 ml, drunk 1,250 ml. Water from food is subtracted from what you must drink — it is not added to drunk. Milk and protein drinks added as food lower the required ml automatically — do not add them again with the buttons. Total water need = 40 ml × your weight in kg (92 kg → 3,680 ml) + activity extra (walking 250 ml/h, cross trainer 600 ml/h, strength light 300 / moderate 500 / heavy 700 ml/h, prorated by minutes; heavy strength 70 min adds about 817 ml) + goal extra (gain muscle +250 ml/day; lose, recomposition and maintain +0 — hydration does not need a deficit). Estimated water from your logged foods is subtracted: per food, (grams − protein − carbs − fat) × 0,95 — Greek yogurt 200 g (P18 C8 F10) gives about 156 ml, an apple about 139 ml, protein powder almost none. Required to drink is never below 1,000 ml and updates live as you log food or activity. Tap <b>+200 ml</b> (glass), <b>+250 ml</b> or <b>+500 ml</b> (bottle), or enter a custom amount (1–2,000 ml) each time you drink. Entries show the time; edit, delete or undo the last one any time, also on past days with the date arrows. Progress History shows each day\'s drunk ml against required ml and %. Food water is estimated from food weight minus protein/carbs/fat. Drink to thirst; pale-yellow urine is a good sign.</li>'+
    '<li><b>Log your weight</b> once a day in the <b>Weight today</b> card on Today, right under your calories — for example 91,6 kg, decimal comma works. Tap Edit to change it; the date arrows let you add or fix a past day. It shows your change vs yesterday and your 7-day average, and feeds the two graphs in Progress: <b>Weight trend</b> shows only your weight (7 / 30 / All days, tap a day for its weight), and <b>Relationship with weight</b> lets you check deficit, calories, protein, fat and carbs against your weight. Kg, kcal and grams are not the same scale, so <b>Separate graphs</b> (the default) stacks one small graph per value on the same dates, each with its own real-unit scale, while <b>Indexed %</b> shows every value as % of its average in the period (100 = average, 7-day average lines). Tap a day for the real numbers. Your latest weight is also used for activity, required water and real need.</li>'+
    '<li><b>Cloud backup.</b> In Profile, turn on cloud backup and save your backup code somewhere safe — it is the only key. Your my foods, food log, water, activities, weight and target then back up automatically after every change. Delete the Home Screen icon, reinstall, tap “I have a backup code”, enter the code, and everything returns. No account or email; the server stores only a hash of your code, never the code itself. The Shared by Ali list is already safe on the server.</li>'+
    '<li><b>Progress adjusts the diet.</b> Every 14 days the app compares your real weight trend with the plan and your logged eating — also from your own manual target. If progress is too slow or too fast, it proposes ±150 kcal. You tap Apply or Keep — nothing changes by itself, and you can turn auto-adjust off in Profile.</li>'+
