@@ -571,10 +571,10 @@ var SS_UPDATE_RELOAD = "foodLogByAli.autoUpdateReload.v1";
 var SHARED_API = "https://food-log-foods.ali-8fbfaa.workers.dev/foods";
 var BACKUP_API = "https://food-log-foods.ali-8fbfaa.workers.dev/backup";
 var STEPS_API = "https://food-log-foods.ali-8fbfaa.workers.dev/steps";
-var VERSION = "30 Dec 2026 · Food Log by Ali · Health connect";
+var VERSION = "30 Dec 2026 · Food Log by Ali · Health steps updated";
 /* Machine-sortable companion to VERSION for the silent update check.
    Increase this number on every published update. */
-var BUILD_ID = 202612301800;
+var BUILD_ID = 202612302000;
 var APP_URL = "https://ali-bozorgmehr.github.io/food-log/";
 var APP_LINK_TEXT = "ali-bozorgmehr.github.io/food-log";
 /* QR code for APP_URL, generated at build time (version 3-M, 29×29 modules,
@@ -723,6 +723,44 @@ function prettyDate(iso){
 }
 function fullDate(iso){return parseISO(iso).toLocaleDateString("en-GB",
   {weekday:"long",day:"numeric",month:"long",year:"numeric"});}
+/* Relative "last update" label for the Apple Health steps activity,
+   from the server's updated_at timestamp: "just now" under a minute,
+   then minutes, then hours, then "yesterday", then the date. A small
+   clock skew into the future also reads "just now". */
+function validUpdatedAt(v){
+  if(!v)return null;
+  var s=String(v).slice(0,40);
+  return isNaN(new Date(s).getTime())?null:s;
+}
+function relativeAgo(iso,nowMs){
+  var d=new Date(iso||"");
+  if(isNaN(d.getTime()))return "";
+  var now=(nowMs==null)?new Date():new Date(nowMs);
+  var diff=now.getTime()-d.getTime();
+  if(diff<60000)return "just now";
+  var mins=Math.floor(diff/60000);
+  if(mins<60)return mins+" min ago";
+  var hours=Math.floor(mins/60);
+  if(hours<24)return hours+" h ago";
+  if(isoOf(d)===addDays(isoOf(now),-1))return "yesterday";
+  return d.toLocaleDateString("en-GB",
+    {day:"numeric",month:"short",year:"numeric"})+", "+
+    d.toLocaleTimeString("en-GB",{hour:"2-digit",minute:"2-digit"});
+}
+function updatedAgoText(iso,nowMs){
+  var r=relativeAgo(iso,nowMs);
+  if(!r)return "";
+  /* "updated from Health 15 min ago" / "… yesterday" / "… on 28 Dec …" */
+  return "updated from Health "+(/^\d/.test(r)&&r.indexOf(",")>0?"on ":"")+r;
+}
+/* Steps with a dot thousands separator, as Ali writes them: 1.362 */
+function fmtSteps(n){return r0(n).toLocaleString("de-DE");}
+/* The data-updated-at attribute lets the label age in place every
+   minute (refreshUpdatedLabels) without refetching anything. */
+function updatedAgoHTML(iso){
+  var t=updatedAgoText(iso);
+  return t?'<span data-updated-at="'+esc(iso)+'">'+esc(t)+'</span>':"";
+}
 function toast(msg){var o=document.getElementById("overlay");
   var old=o.querySelector(".toast");if(old)old.remove();
   var t=document.createElement("div");t.className="toast";t.textContent=msg;o.appendChild(t);
@@ -1192,6 +1230,8 @@ function sanitizeActivities(list){
     if(a.source==="apple-health-steps"&&type==="walking"&&steps>0){
       if(seenAuto)return; /* one auto steps activity per day, never two */
       seenAuto=true;item.source="apple-health-steps";
+      var upd=validUpdatedAt(a.updated_at);
+      if(upd)item.updated_at=upd; /* server time, for "updated … ago" */
     }
     if(/^([01]\d|2[0-3]):[0-5]\d$/.test(String(a.time||"")))item.time=String(a.time);
     out.push(item);
@@ -3222,7 +3262,7 @@ function defaultHealthChoices(){
   return{steps:true,walkingMinutes:false,cross:false,strength:false};}
 var healthMeta={enabled:false,lastSyncAt:null,lastSteps:null,
   lastServerUpdatedAt:null,pausedDates:[],choices:defaultHealthChoices()};
-var healthInFlight=false,healthTimer=null;
+var healthInFlight=false,healthTimer=null,healthLabelTimer=null;
 function stepsCode(){
   try{return String(localStorage.getItem(LS_STEPS_CODE)||"").trim();}
   catch(e){return "";}
@@ -3260,6 +3300,33 @@ function saveHealthMeta(){
 }
 function healthEnabled(){return !!(healthMeta.enabled&&stepsCode());}
 function healthPaused(iso){return healthMeta.pausedDates.indexOf(iso)>=0;}
+/* Server updated_at for today's auto activity: stored on the activity
+   itself, with the last fetched value as fallback for activities
+   saved before updated_at was kept. */
+function healthUpdatedAtFor(a,dayDate){
+  if(a&&validUpdatedAt(a.updated_at))return a.updated_at;
+  if(dayDate===todayISO()&&validUpdatedAt(healthMeta.lastServerUpdatedAt))
+    return healthMeta.lastServerUpdatedAt;
+  return null;
+}
+function healthLastUpdatedAt(){
+  if(validUpdatedAt(healthMeta.lastServerUpdatedAt))
+    return healthMeta.lastServerUpdatedAt;
+  var day=state.days[todayISO()];
+  var auto=null;
+  ((day&&day.activities)||[]).forEach(function(a){
+    if(isAutoSteps(a))auto=a;});
+  return healthUpdatedAtFor(auto,todayISO());
+}
+/* Age every visible "updated from Health … ago" label in place.
+   Pure relabelling from the stored timestamp — no refetch. */
+function refreshUpdatedLabels(){
+  var els=document.querySelectorAll("[data-updated-at]");
+  Array.prototype.forEach.call(els,function(el){
+    var t=updatedAgoText(el.getAttribute("data-updated-at"));
+    if(t&&el.textContent!==t)el.textContent=t;
+  });
+}
 function refreshHealthUI(){
   var section=document.getElementById("health-steps-section");
   if(section)section.innerHTML=healthStepsSectionHTML();
@@ -3270,7 +3337,7 @@ function healthStatusText(){
   if(healthMeta.lastSyncAt)
     return "On ✓ Last synced "+formatBackupWhen(healthMeta.lastSyncAt)+
       (healthMeta.lastSteps!=null?
-        " · "+fmt(healthMeta.lastSteps)+" steps today":"");
+        " · "+fmtSteps(healthMeta.lastSteps)+" steps today":"");
   return "On — waiting for the first sync…";
 }
 function healthChoiceLabel(key){
@@ -3365,9 +3432,12 @@ function healthStepsSectionHTML(){
   }
   h+='<p class="sync-status '+(healthMeta.enabled?"ok":"")+'">'+
     esc(healthStatusText())+'</p>';
-  if(healthMeta.enabled&&healthMeta.lastServerUpdatedAt)
-    h+='<p class="small muted">Apple Health data updated '+
-      esc(formatBackupWhen(healthMeta.lastServerUpdatedAt))+'.</p>';
+  var healthUpd=healthMeta.enabled?healthLastUpdatedAt():null;
+  if(healthUpd)
+    h+='<p class="small muted">👟 Apple Health steps'+
+      (healthMeta.lastSteps!=null?
+        ' · '+fmtSteps(healthMeta.lastSteps)+' steps':'')+
+      ' · '+updatedAgoHTML(healthUpd)+'.</p>';
   if(ui.healthShowInstruction)h+=healthInstructionHTML();
   h+='<div class="profile-actions">';
   if(healthMeta.enabled){
@@ -3416,7 +3486,7 @@ function healthFetch(date,code){
    speed (MET 3.5, 0.75 m per step, 4.8 km/h), extra kcal =
    (MET − 1) × weight × hours, split 75% carbs / 25% fat by
    activityTotals like every activity. */
-function upsertHealthSteps(date,steps){
+function upsertHealthSteps(date,steps,updatedAt){
   steps=Math.round(numOr(steps));
   if(healthPaused(date))return false;
   var existing=state.days[date]||null;
@@ -3439,8 +3509,15 @@ function upsertHealthSteps(date,steps){
     minutes:minutes,met:activityMet("walking","moderate"),
     weightKg:r1(known.kg),kcal:kcal,steps:steps,
     source:"apple-health-steps"};
+  /* Keep the server's updated_at on the activity for the
+     "updated from Health … ago" label. If the server sent none and
+     the count is unchanged, keep the timestamp already stored. */
+  var upd=validUpdatedAt(updatedAt);
+  if(!upd&&auto&&auto.steps===steps)upd=validUpdatedAt(auto.updated_at);
+  if(upd)act.updated_at=upd;
   if(auto&&auto.steps===act.steps&&auto.kcal===act.kcal&&
-     auto.minutes===act.minutes&&auto.weightKg===act.weightKg)
+     auto.minutes===act.minutes&&auto.weightKg===act.weightKg&&
+     (auto.updated_at||null)===(act.updated_at||null))
     return false;
   day.activities=(day.activities||[]).filter(function(a){
     return !isAutoSteps(a);});
@@ -3476,7 +3553,8 @@ function syncHealthSteps(manual,codeOverride){
       if(result.data.updated_at)
         healthMeta.lastServerUpdatedAt=String(result.data.updated_at);
     }
-    if(healthMeta.choices.steps&&upsertHealthSteps(date,steps))
+    if(healthMeta.choices.steps&&
+       upsertHealthSteps(date,steps,result.data.updated_at))
       changed=true; /* Steps unchecked: keep existing, create nothing */
   }
   return healthFetch(today,code).then(function(r){
@@ -3506,7 +3584,7 @@ function syncHealthSteps(manual,codeOverride){
     if(changed)save(); /* cloud backup includes the auto activity */
     safeRenderAfterHealth();
     if(manual)toast(gotToday?
-      "👟 "+fmt(healthMeta.lastSteps)+" steps today":
+      "👟 "+fmtSteps(healthMeta.lastSteps)+" steps today":
       "Synced — no steps published yet");
     return true;
   });
@@ -3541,15 +3619,17 @@ function turnOnHealthSteps(){
     render();
     toast("👟 Health connect on"+
       (healthMeta.lastSteps!=null?
-        " · "+fmt(healthMeta.lastSteps)+" steps today":""));
+        " · "+fmtSteps(healthMeta.lastSteps)+" steps today":""));
   });
 }
 function healthAutoSheetHTML(day,a){
+  var upd=healthUpdatedAtFor(a,day.date);
   return '<div class="spread"><h2 style="margin:0">👟 Apple Health steps</h2>'+
     '<button class="btn small" data-action="modal-close" aria-label="Close">× Close</button></div>'+
-    '<p class="sheet-macros">'+fmt(a.steps)+' steps · '+a.minutes+' min · +'+
+    '<p class="sheet-macros">'+fmtSteps(a.steps)+' steps · '+a.minutes+' min · +'+
     fmt(a.kcal)+' kcal</p>'+
-    '<p class="muted">'+prettyDate(day.date)+' · '+fullDate(day.date)+'</p>'+
+    '<p class="muted">'+prettyDate(day.date)+' · '+fullDate(day.date)+
+    (upd?' · '+updatedAgoHTML(upd):'')+'</p>'+
     '<p>This activity comes from <b>Apple Health</b> (steps only) and '+
     'updates by itself about every hour, so it cannot be edited here. '+
     'Extra kcal = (MET 3.5 − 1) × '+r1(a.weightKg)+' kg × hours at '+
@@ -3570,9 +3650,14 @@ function initHealthSteps(){
     if(healthEnabled())syncHealthSteps(false);
   });
   document.addEventListener("visibilitychange",function(){
-    if(document.visibilityState==="visible"&&healthEnabled())
-      syncHealthSteps(false);
+    if(document.visibilityState==="visible"){
+      refreshUpdatedLabels(); /* age the label at once, no refetch */
+      if(healthEnabled())syncHealthSteps(false);
+    }
   });
+  window.addEventListener("focus",refreshUpdatedLabels);
+  clearInterval(healthLabelTimer);
+  healthLabelTimer=setInterval(refreshUpdatedLabels,60*1000);
   clearInterval(healthTimer);
   healthTimer=setInterval(function(){
     if(healthEnabled()&&document.visibilityState!=="hidden")
@@ -4143,14 +4228,19 @@ function dayFoodHTML(day){
   return h+'</section>';
 }
 function isAutoSteps(a){return !!a&&a.source==="apple-health-steps";}
-function activityRowHTML(a){
-  if(isAutoSteps(a))
+function activityRowHTML(a,dayDate){
+  if(isAutoSteps(a)){
+    var upd=healthUpdatedAtFor(a,dayDate);
+    var updText=updatedAgoText(upd);
     return '<button class="entry" data-action="edit-activity" data-id="'+esc(a.id)+'" '+
-      'aria-label="Apple Health steps, '+fmt(a.steps)+' steps, plus '+fmt(a.kcal)+' kcal">'+
+      'aria-label="Apple Health steps, '+fmtSteps(a.steps)+' steps'+
+      (updText?', '+esc(updText):'')+', plus '+fmt(a.kcal)+' kcal">'+
       '<span class="emain"><span class="ename">👟 Apple Health steps · '+
-      fmt(a.steps)+' steps</span>'+
+      fmtSteps(a.steps)+' steps'+
+      (upd?' · '+updatedAgoHTML(upd):'')+'</span>'+
       '<div class="emac">'+a.minutes+' min · auto from Apple Health</div></span>'+
       '<span class="ekcal">+'+fmt(a.kcal)+' kcal</span><span class="chev">›</span></button>';
+  }
   return '<button class="entry" data-action="edit-activity" data-id="'+esc(a.id)+'" '+
     'aria-label="'+esc(activityTitle(a))+', '+a.minutes+' minutes, plus '+fmt(a.kcal)+' kcal">'+
     '<span class="emain"><span class="ename">'+(ACTIVITY_ICONS[a.type]||"")+' '+
@@ -4170,7 +4260,7 @@ function activitySectionHTML(day){
     h+='<div class="act-warning">⚠️ Manual steps also added — possible double count</div>';
   if(acts.length){
     h+='<div class="card" style="padding:6px 22px">'+
-      acts.map(activityRowHTML).join("")+'</div>'+
+      acts.map(function(a){return activityRowHTML(a,day.date);}).join("")+'</div>'+
       '<p class="muted" style="margin:0 2px 14px">Activity adds <b>+'+fmt(tot.kcal)+
       ' kcal</b> to '+(day.date===todayISO()?"today's":"this day's")+' target: carbs +'+
       tot.carbs+' g, fat +'+tot.fat+' g. Protein does not change. '+
